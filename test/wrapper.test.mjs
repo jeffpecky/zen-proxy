@@ -128,19 +128,15 @@ describe("launcher settings", () => {
 })
 
 describe("model picker generation", () => {
-  test("make-settings.mjs lists every free model with a behavesAs row", () => {
+  test("make-settings.mjs does not add picker rows", () => {
     const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-")), "settings.json")
     try {
       const n = Number(execFileSync("node", [MAKER, "1", out], { encoding: "utf8" }).trim())
       const cfg = JSON.parse(fs.readFileSync(out, "utf8"))
       assert.ok(n > 0, "found models")
-      assert.equal(cfg.modelPicker.replaceBuiltInOptions, false, "Claude Code's own lineup stays; the Zen rows are appended")
-      assert.equal(cfg.modelPicker.options.length, n)
-      for (const o of cfg.modelPicker.options) {
-        assert.ok(o.model, "row names the model actually sent")
-        assert.ok(o.behavesAs, "row tells Claude Code which known model to imitate")
-        assert.notEqual(o.model, o.behavesAs, "behavesAs is a stand-in, not the row's model")
-      }
+      // 9router does not push its catalog into /model either; the tier aliases
+      // below are the whole mechanism, and Claude Code's own lineup stays.
+      assert.equal(cfg.modelPicker, undefined, "no picker block, so /model is Claude Code's own list")
       assert.equal(cfg.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:1")
     } finally {
       fs.rmSync(path.dirname(out), { recursive: true, force: true })
@@ -227,7 +223,8 @@ describe("posix launcher (bash)", { skip: isWindows && "bash launcher is posix-o
 
       const cfg = JSON.parse(fs.readFileSync(path.join(dir, "settings-used.json"), "utf8"))
       assert.equal(cfg.env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${PORT}`)
-      assert.ok(cfg.modelPicker.options.length > 0, "the picker was populated")
+      assert.equal(cfg.modelPicker, undefined, "no Zen rows pushed into /model")
+      assert.ok(cfg.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "the opus alias still maps to a served model")
 
       assert.ok(down(), "proxy was stopped again on exit")
       const tmp = fs.readFileSync(path.join(dir, "settings-path.txt"), "utf8").trim()

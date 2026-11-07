@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start Claude Code wired to a local zen-proxy. One command: this starts the
-# proxy if it is not already running, registers every free Zen model in Claude
-# Code's /model picker, and cleans up on exit.
+# proxy if it is not already running, maps Claude Code's model tiers onto Zen
+# models, and cleans up on exit.
 #
 #   zen-claude
 #   zen-claude "fix the failing test"
@@ -118,7 +118,7 @@ if ! healthy; then
   watch_proxy &
 fi
 
-# ---- 4. Build settings that list every free model -------------------------
+# ---- 4. Build settings that point at this proxy ----------------------------
 SETTINGS="$(mktemp "${TMPDIR:-/tmp}/zen-claude-settings.XXXXXX.json")"
 if ! COUNT="$(node "$HERE/make-settings.mjs" "$PORT" "$SETTINGS" "$CONFIG" 2>/dev/null)" || [ "${COUNT:-0}" -eq 0 ]; then
   die "zen-claude: could not determine the free model list."

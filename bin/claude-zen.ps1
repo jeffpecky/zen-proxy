@@ -1,6 +1,6 @@
 # Zen Claude launcher for Windows - the PowerShell counterpart of bin/claude-zen.
-# One command: starts zen-proxy if it is not running, registers every free Zen
-# model in Claude Code's /model picker, and cleans up on exit.
+# One command: starts zen-proxy if it is not running, maps Claude Code's model
+# tiers onto Zen models, and cleans up on exit.
 [CmdletBinding()]
 param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $ClaudeArgs)
 

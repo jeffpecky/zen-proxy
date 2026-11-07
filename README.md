@@ -55,7 +55,7 @@ zen-claude
 
 <sub>Identical on Linux, macOS and Windows.</sub>
 
-It starts the proxy if it is not already running, loads every live free Zen model into Claude Code's `/model` picker, runs Claude Code, and stops the proxy again when you exit. Your existing Claude Code config is never touched.
+It starts the proxy if it is not already running, maps Claude Code's model tiers onto Zen models, runs Claude Code, and stops the proxy again when you exit. Your existing Claude Code config is never touched.
 
 ---
 
@@ -250,7 +250,7 @@ Both launchers pass `--settings` rather than exported env vars — **Claude Code
 claude --settings ./claude/zen-proxy.settings.json
 ```
 
-The generated picker comes from `bin/make-settings.mjs`, which reads the live model list from the proxy (falling back to `models.json`). Each row sets `behavesAs` so Claude Code handles an unfamiliar model id sensibly while still sending that exact id upstream.
+`bin/make-settings.mjs` generates the settings: it reads the live model list from the proxy (falling back to `models.json`) only to pick which models the four tier aliases (`ANTHROPIC_DEFAULT_FABLE_MODEL`, `…_OPUS_…`, `…_SONNET_…`, `…_HAIKU_…`) point at. No `/model` rows are added — Claude Code's own lineup stays, and picking "Opus" sends the mapped Zen id. That is the same shape 9router uses.
 
 If `zen-claude` says `command not found`, check `ls -l ~/.local/bin/zen-claude` first — if the symlink is missing, re-run the installer. Only if it exists is it a stale `PATH`:
 

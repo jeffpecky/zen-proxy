@@ -8,6 +8,11 @@ for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`zen-claude` adds no `/model` picker rows.** It now only sets
+  `ANTHROPIC_MODEL` and the four `ANTHROPIC_DEFAULT_*_MODEL` tier mappings, so
+  `/model` shows Claude Code's own list with each alias resolving to a Zen id
+  the proxy serves. That is 9router's shape; the ten-row `modelPicker` block is
+  gone from both the generated settings and `claude/zen-proxy.settings.json`.
 - **wreq-js is the only upstream transport.** The native-fetch fallback is gone:
   if the addon cannot load, upstream calls fail with its error instead of
   silently dropping to Node's TLS — which the free-tier gate answers with

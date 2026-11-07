@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-// Generate a Claude Code settings file that points at a local zen-proxy and
-// fills the /model picker with every free Zen model the proxy currently serves.
+// Generate a Claude Code settings file that points at a local zen-proxy.
 //
 //   node make-settings.mjs <port> <outPath> [configPath]
 //
-// Claude Code keeps its own model catalog, so `zen-claude` would otherwise start
-// with a model the proxy cannot serve and no way to see the ones it can. Each
-// free model becomes a picker row; `behavesAs` names a model this Claude Code
-// version already knows, so it treats the row with sensible defaults. The model
-// id actually sent is still ours — the row never lies about it.
+// No /model picker rows: 9router does not add its catalog to the picker either.
+// Claude Code's own Default/Opus/Sonnet/Haiku/Fable entries stay as they are,
+// and the ANTHROPIC_DEFAULT_*_MODEL vars below repoint each alias at a real Zen
+// model, so `/model opus` reaches something this proxy serves.
 import fs from "node:fs"
 
 const port = Number(process.argv[2] || 8181)
@@ -46,10 +44,8 @@ function loadToken() {
 }
 const token = loadToken()
 
-const BEHAVES_AS = "claude-sonnet-4-5"
-
 // Prefer what the proxy is actually serving right now; fall back to the shipped
-// catalog so a slow or unreachable /models does not leave the picker empty.
+// catalog so a slow or unreachable /models does not leave the tiers unset.
 async function loadModels() {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/v1/models`, {
@@ -119,22 +115,6 @@ const settings = {
     ANTHROPIC_MODEL: firstModel,
     ...tierEnv,
     CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: "1",
-  },
-  modelPicker: {
-    // false, not true: keep Claude Code's own lineup and APPEND the Zen models
-    // under it. Setting true would delete the Default/Opus/Sonnet/Haiku/Fable
-    // rows, which is the opposite of what this proxy wants — those aliases are
-    // what ANTHROPIC_DEFAULT_*_MODEL points at a real Zen id, so a user picks
-    // "Opus" in /model and reaches a served model. 9router has no modelPicker at
-    // all and relies on exactly those aliases; this only adds the full list on
-    // top. Honored from --settings, which is how this file is passed.
-    replaceBuiltInOptions: false,
-    options: models.map((id) => ({
-      model: id,
-      label: id,
-      description: "free Zen model via zen-proxy",
-      behavesAs: BEHAVES_AS,
-    })),
   },
 }
 
