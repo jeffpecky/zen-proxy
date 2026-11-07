@@ -121,10 +121,14 @@ const settings = {
     CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: "1",
   },
   modelPicker: {
-    // Only the Default row and the free Zen models — the built-in lineup would
-    // all fail against this proxy. Honored from --settings, which is how this
-    // file is passed.
-    replaceBuiltInOptions: true,
+    // false, not true: keep Claude Code's own lineup and APPEND the Zen models
+    // under it. Setting true would delete the Default/Opus/Sonnet/Haiku/Fable
+    // rows, which is the opposite of what this proxy wants — those aliases are
+    // what ANTHROPIC_DEFAULT_*_MODEL points at a real Zen id, so a user picks
+    // "Opus" in /model and reaches a served model. 9router has no modelPicker at
+    // all and relies on exactly those aliases; this only adds the full list on
+    // top. Honored from --settings, which is how this file is passed.
+    replaceBuiltInOptions: false,
     options: models.map((id) => ({
       model: id,
       label: id,

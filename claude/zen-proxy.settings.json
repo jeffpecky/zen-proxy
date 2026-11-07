@@ -12,7 +12,7 @@
     "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1"
   },
   "modelPicker": {
-    "replaceBuiltInOptions": true,
+    "replaceBuiltInOptions": false,
     "options": [
       { "model": "mimo-v2.6-flash-free", "label": "mimo-v2.6-flash-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
       { "model": "big-pickle", "label": "big-pickle", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },

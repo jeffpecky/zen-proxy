@@ -134,7 +134,7 @@ describe("model picker generation", () => {
       const n = Number(execFileSync("node", [MAKER, "1", out], { encoding: "utf8" }).trim())
       const cfg = JSON.parse(fs.readFileSync(out, "utf8"))
       assert.ok(n > 0, "found models")
-      assert.equal(cfg.modelPicker.replaceBuiltInOptions, true, "built-in lineup hidden")
+      assert.equal(cfg.modelPicker.replaceBuiltInOptions, false, "Claude Code's own lineup stays; the Zen rows are appended")
       assert.equal(cfg.modelPicker.options.length, n)
       for (const o of cfg.modelPicker.options) {
         assert.ok(o.model, "row names the model actually sent")
