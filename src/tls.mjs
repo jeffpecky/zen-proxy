@@ -255,6 +255,31 @@ async function upstreamFetch(url, init = {}) {
   return sessionFetch(session, url, init)
 }
 
+/**
+ * Dial through ONE named egress, the way the real traffic would: same session
+ * cache, same impersonated ClientHello. Used by the dashboard's proxy test and
+ * worth doing here rather than with a plain fetch, because a proxy that answers
+ * `fetch` is not necessarily one the gate accepts — the verdict depends on the
+ * TLS stack, and this is the stack.
+ */
+async function testEgress(proxyUrl, url = "https://opencode.ai/", timeoutMs = 20000) {
+  const started = Date.now()
+  try {
+    const session = await tlsSessionGet(proxyUrl)
+    const res = await sessionFetch(session, url, {
+      method: "HEAD",
+      timeout: timeoutMs,
+      headers: { "user-agent": config.ua },
+    })
+    // A HEAD is enough to prove the CONNECT tunnel opened and the origin
+    // answered; 4xx from the origin still means the proxy carried it.
+    try { await res.body?.cancel() } catch {}
+    return { ok: res.status < 500, status: res.status, ms: Date.now() - started }
+  } catch (err) {
+    return { ok: false, status: 0, ms: Date.now() - started, error: err?.message ?? String(err) }
+  }
+}
+
 export {
   OPENCODE_CIPHERS,
   OPENCODE_TLS_PROFILE,
@@ -275,4 +300,5 @@ export {
   setTlsSessionOverride,
   lastProxyUrl,
   upstreamFetch,
+  testEgress,
 }

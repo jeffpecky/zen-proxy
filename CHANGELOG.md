@@ -8,6 +8,15 @@ for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Egress proxy is a real field in Settings, with a Test button.** It used to
+  be a JSON textarea. Now it is one masked input plus `Test proxy`, which dials
+  `opencode.ai` through the same wreq-js session real traffic uses and reports
+  status and latency — the gate's verdict is TLS-stack shaped, so a plain fetch
+  is not the answer to "does this proxy work".
+- **The saved proxy comes back masked** (`http://****:****@host:8080`), the way
+  the Zen key already did: a proxy URL carries a bought credential. Press the
+  eye to reveal it. Saving the mask unchanged keeps the stored credential rather
+  than writing literal asterisks over it — that round-trip is covered by a test.
 - **`zen-claude` adds no `/model` picker rows.** It now only sets
   `ANTHROPIC_MODEL` and the four `ANTHROPIC_DEFAULT_*_MODEL` tier mappings, so
   `/model` shows Claude Code's own list with each alias resolving to a Zen id

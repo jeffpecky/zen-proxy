@@ -199,6 +199,21 @@ Upstream still calls the anonymous `public` tier by default, which shares a per-
 </details>
 
 <details>
+<summary>Egress proxy</summary>
+
+Set one proxy in Settings → *Egress proxy* (or `PROXY_URLS` / `proxyUrls`) and every upstream call tunnels through it instead of going out of this machine. `Test proxy` dials `opencode.ai` through it with the same wreq-js session real traffic uses, and reports the status and round-trip time — a proxy that answers a plain `fetch` is not necessarily one the free-tier gate accepts, because the verdict depends on the TLS stack.
+
+```
+http://user:pass@host:8080
+socks5://host:1080
+```
+
+The saved value is shown masked (`http://****:****@host:8080`); press the eye to reveal it, or clear the field and type a new one. A masked value saved back unchanged keeps the stored credential rather than writing literal asterisks.
+
+A single proxy is a single exit IP, so a 429 retry lands on the same quota bucket. `proxyUrls` still accepts a list and rotates round-robin across it, which is what actually escapes a drained bucket — but the dashboard exposes one, which is the common case.
+</details>
+
+<details>
 <summary>Dashboard</summary>
 
 `http://127.0.0.1:8181/` — upstream health and uptime, a live request feed, one-click model testing, instant config editing, and a log tail.
@@ -222,6 +237,7 @@ Upstream still calls the anonymous `public` tier by default, which shares a per-
 | `GET`/`POST`/`DELETE` | `/api/keys` | List / mint / revoke client keys for model calls (`DELETE /api/keys?id=…`) |
 | `GET` | `/api/status` | Stats and upstream health |
 | `POST` | `/api/test` | Test one model — `{"model":"..."}` |
+| `POST` | `/api/proxy-test` | Dial a candidate egress proxy — `{"proxyUrl":"http://user:pass@host:8080"}` |
 | `GET` | `/api/logs` | Log tail |
 | `POST` | `/api/sync` | Re-run model discovery |
 | `POST` | `/api/reset` | Reset request statistics |

@@ -2,14 +2,14 @@
 import { dashboardAuthRequired, listApiKeys, regenerateApiKey, resolveApiKey, revokeApiKey } from "../apikeys.mjs"
 // re-exported below for the router
 import { loadShippedModels } from "../catalogs.mjs"
-import { DEFAULT_CONFIG, config, isFallbackModelsPinned, maskKey, sanitize, saveConfig, setFallbackModelsPinned } from "../config.mjs"
+import { DEFAULT_CONFIG, config, isFallbackModelsPinned, maskKey, maskProxyUrl, sanitize, saveConfig, setFallbackModelsPinned } from "../config.mjs"
 import { MAX_LOG, log, logLines } from "../log.mjs"
 import { ALLOWED, effectiveDefault, modelFormat } from "../model.mjs"
 import { apiKeyHeader, authForUpstream, bearer, clientIp, ipOmit, json, readBody, safeEqual } from "../net.mjs"
 import { SESSION_HEADERS, identityFor } from "../session.mjs"
 import { observed, requestStats, syncState } from "../stats.mjs"
 import { agentProbePayload, fetchModels, scheduleSync, scheduleUA, uaAutoState } from "../sync.mjs"
-import { upstreamFetch } from "../tls.mjs"
+import { testEgress, upstreamFetch } from "../tls.mjs"
 import { num, textOf, toBool } from "../util.mjs"
 import { anthropicError, anthropicSystemText } from "../wire/anthropic.mjs"
 
@@ -155,7 +155,17 @@ async function handleApiConfig(req, res) {
       cleaned.autoUA = toBool(cleaned.autoUA, config.autoUA)
       cleaned.injectSession = toBool(cleaned.injectSession, config.injectSession)
       if (!Array.isArray(cleaned.proxyUrls)) cleaned.proxyUrls = config.proxyUrls
-      else cleaned.proxyUrls = cleaned.proxyUrls.filter((u) => typeof u === "string" && u.trim())
+      else {
+        cleaned.proxyUrls = cleaned.proxyUrls
+          .filter((u) => typeof u === "string" && u.trim())
+          // The dashboard reads config back masked, so an unedited save echoes
+          // `****:****@host`. Writing that back would replace a working
+          // credential with asterisks; keep the stored value it masks instead.
+          .map((u) => {
+            const stored = config.proxyUrls.find((saved) => maskProxyUrl(saved) === u)
+            return stored ?? u
+          })
+      }
       if (cleaned.probeAuth != null && !["auto", "key", "anonymous"].includes(String(cleaned.probeAuth))) {
         cleaned.probeAuth = "auto"
       }
@@ -376,6 +386,45 @@ async function handleTest(req, res) {
 }
 
 
+/**
+ * Dial a candidate egress proxy and report whether it reaches upstream. Runs
+ * server-side because a browser cannot open an HTTP/SOCKS CONNECT tunnel, and
+ * through testEgress because a proxy that answers a plain fetch is not
+ * necessarily one the free-tier gate accepts — the verdict is TLS-stack shaped.
+ */
+async function handleProxyTest(req, res) {
+  if (!adminAuth(req, res)) return
+  try {
+    const body = JSON.parse(await readBody(req))
+    const raw = String(body.proxyUrl ?? "").trim()
+    if (!raw) return json(res, 400, { ok: false, error: "proxyUrl is required" })
+    let parsed
+    try {
+      parsed = new URL(raw)
+    } catch {
+      return json(res, 400, { ok: false, error: "proxyUrl must be an absolute URL, e.g. http://host:port" })
+    }
+    // http(s) and socks are what wreq can tunnel. Refusing anything else keeps a
+    // mistyped scheme from being handed to the transport as a host.
+    if (!/^(https?|socks[45]?):$/i.test(parsed.protocol)) {
+      return json(res, 400, { ok: false, error: `unsupported proxy scheme ${parsed.protocol}` })
+    }
+    const result = await testEgress(raw)
+    log(
+      result.ok
+        ? `proxy test ok: ${maskProxyUrl(raw)} (${result.status}, ${result.ms}ms)`
+        : `proxy test failed: ${maskProxyUrl(raw)} — ${result.error ?? result.status}`,
+    )
+    json(res, 200, result)
+  } catch (err) {
+    if (err && err.statusCode === 413) {
+      return json(res, 413, { ok: false, error: "request body too large" })
+    }
+    json(res, 400, { ok: false, error: err.message })
+  }
+}
+
+
 function handleLogs(req, res) {
   if (!adminAuth(req, res)) return
   // `?n=NaN` made `slice(-NaN)` return the whole array, and `?n=1e9` did the
@@ -424,6 +473,7 @@ export {
   handleStatus,
   parseKey,
   handleTest,
+  handleProxyTest,
   handleLogs,
   handleCountTokens,
 }

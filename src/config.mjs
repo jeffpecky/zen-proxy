@@ -238,6 +238,26 @@ function maskKey(k) {
 }
 
 
+// `http://user:pass@host:8080` -> `http://****:****@host:8080`, credentials
+// only. A proxy URL is a THIRD-PARTY secret exactly like the Zen key, so the
+// dashboard gets it masked and the eye reveals the copy held client-side.
+// Everything that is not the userinfo is kept verbatim, because host and port
+// are what tell two proxies apart in the UI.
+function maskProxyUrl(u) {
+  try {
+    const p = new URL(String(u))
+    if (!p.username && !p.password) return String(u)
+    p.username = "****"
+    p.password = "****"
+    // The URL serialiser appends "/" to an origin; the stored value never had
+    // one, and the mask has to compare equal to itself on the save round-trip.
+    return String(p).replace(/\/$/, "")
+  } catch {
+    return String(u)
+  }
+}
+
+
 function sanitize(cfg) {
   const out = { ...cfg }
   // adminPassword is NOT masked. Masking it only hid the one copy the operator
@@ -246,6 +266,9 @@ function sanitize(cfg) {
   // adminAuth, so whoever can read this response already knows the password.
   // The Zen key stays masked: it is a THIRD-PARTY secret, not one of ours.
   if (out.defaultZenKey) out.defaultZenKey = maskKey(out.defaultZenKey)
+  // Same reasoning for the egress proxy: user:pass there is a credential the
+  // operator bought, and it is not what the dashboard needs to render.
+  if (Array.isArray(out.proxyUrls)) out.proxyUrls = out.proxyUrls.map(maskProxyUrl)
   // The hashes are internal: returning them lets a leaked dashboard response be
   // attacked offline, and nothing in the UI needs them. Ids and names suffice.
   if (Array.isArray(out.apiKeys)) out.apiKeys = out.apiKeys.map(({ hash, ...rest }) => rest)
@@ -275,6 +298,7 @@ export {
   writeConfigFile,
   saveConfig,
   maskKey,
+  maskProxyUrl,
   sanitize,
   reloadConfig,
 }

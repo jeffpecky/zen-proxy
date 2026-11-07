@@ -2387,6 +2387,46 @@ describe("sanitize / maskKey", () => {
     assert.equal(out.adminPassword, "pk-1")
     assert.equal(out.defaultZenKey, "••••••••")
   })
+
+  test("sanitize masks proxy credentials and nothing else", () => {
+    // A proxy URL is bought and carries user:pass; host and port are what tell
+    // two of them apart, so only the userinfo is replaced.
+    const out = zp.sanitize({
+      proxyUrls: ["http://bob:s3cret@127.0.0.1:8080", "socks5://10.0.0.9:1080"],
+    })
+    assert.deepEqual(out.proxyUrls, ["http://****:****@127.0.0.1:8080", "socks5://10.0.0.9:1080"])
+    // A URL that fails to parse is passed through rather than dropped: the
+    // operator needs to see what they typed in order to fix it.
+    assert.equal(zp.maskProxyUrl("not a url"), "not a url")
+  })
+
+  test("a masked proxy round-trip does not overwrite the real credential", async () => {
+    // The dashboard PUTs back the whole config it read, and what it read has
+    // ****:**** in place of the password. Saving that verbatim would replace a
+    // working proxy with a literal "****" password — silent, and only visible
+    // when the next upstream call fails to tunnel.
+    const real = "http://bob:s3cret@127.0.0.1:8080"
+    zp.saveConfig({ proxyUrls: [real] })
+    const readBack = zp.sanitize(zp.config)
+    assert.deepEqual(readBack.proxyUrls, ["http://****:****@127.0.0.1:8080"], "masked on the way out")
+    const req = mockReq({
+      method: "PUT",
+      url: "/api/config",
+      headers: { "content-type": "application/json" },
+      _body: JSON.stringify(readBack),
+    })
+    const res = mockRes()
+    await zp.handleApiConfig(req, res)
+    assert.equal(res.state.status, 200)
+    assert.deepEqual(zp.config.proxyUrls, [real], "the stored credential survived an unedited save")
+    // And a genuinely new value is still accepted.
+    const changed = { ...readBack, proxyUrls: ["http://alice:new@10.0.0.5:3128"] }
+    await zp.handleApiConfig(
+      mockReq({ method: "PUT", url: "/api/config", headers: { "content-type": "application/json" }, _body: JSON.stringify(changed) }),
+      mockRes(),
+    )
+    assert.deepEqual(zp.config.proxyUrls, ["http://alice:new@10.0.0.5:3128"])
+  })
 })
 
 describe("syncModels model-ID validation", () => {
@@ -2747,6 +2787,20 @@ describe("dashboard XSS hardening (static)", () => {
         `no unescaped JS string arg: ${l.trim()}`,
       )
     }
+  })
+
+  test("every secret field gets the same masked input plus eye toggle", () => {
+    // These are all secrets the operator reads off this page. The client key and
+    // the proxy URL each arrived later than the others and were bare inputs.
+    const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8")
+    for (const id of ["cfgApiKey", "cfgZenKey", "cfgAdminPassword", "cfgProxyUrl"]) {
+      assert.match(html, new RegExp(`<input id="${id}" type="password"`), `${id} is masked`)
+      assert.match(html, new RegExp(`class="eye" data-eye="${id}"`), `${id} has an eye toggle`)
+    }
+    // The proxy URL is one field with one test button, and the test dials it on
+    // the server — a browser cannot open a CONNECT tunnel.
+    assert.match(html, /onclick="testProxy\(\)"/, "the proxy field has a test button")
+    assert.doesNotMatch(html, /proxyList|proxyUrls\.push/, "one proxy, not a list")
   })
 })
 
