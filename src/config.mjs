@@ -162,6 +162,18 @@ function loadConfig() {
       fallbackModelsPinned = pinnedList != null && pinnedList.length > 0
       if (!fallbackModelsPinned) merged.fallbackModels = loadShippedModels()
     }
+    // proxyUrls was an array with a round-robin cursor; it is one proxyUrl now.
+    // Carry the first entry over (the one the operator was actually using) and
+    // drop the dead key, so an upgrade does not silently stop using a proxy.
+    if (raw.proxyUrls !== undefined) {
+      const first = Array.isArray(raw.proxyUrls) ? raw.proxyUrls.find((u) => typeof u === "string" && u.trim()) : undefined
+      merged.proxyUrl = merged.proxyUrl || first || ""
+      const { proxyUrls, ...rest } = raw
+      try {
+        writeConfigFile({ ...rest, proxyUrl: merged.proxyUrl })
+        if (first && !raw.proxyUrl) log(`egress proxy: kept ${maskProxyUrl(first)} from proxyUrls (the list is gone; there is one proxy now)`)
+      } catch {}
+    }
     // Older installs (and the shipped zen-proxy.json) still name the legacy
     // `/zen/v1` base, which upstream now gates. Upgrade it in place so an
     // existing config file keeps working after an update.

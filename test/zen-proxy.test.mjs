@@ -2423,6 +2423,27 @@ describe("sanitize / maskKey", () => {
     await put({ ...zp.sanitize(zp.config), proxyUrl: "" })
     assert.equal(zp.config.proxyUrl, "")
   })
+  test("an old proxyUrls list migrates to the single proxyUrl", () => {
+    // Losing a configured proxy on upgrade would silently send traffic out of
+    // this machine's real IP — the one thing the proxy exists to prevent.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-migrate-"))
+    const cfgPath = path.join(dir, "zen-proxy.json")
+    fs.writeFileSync(cfgPath, JSON.stringify({ port: 45998, proxyUrls: ["", "http://u:p@1.2.3.4:8080", "http://second:8081"] }))
+    const script = `process.env.ZEN_PROXY_CONFIG=${JSON.stringify(cfgPath)}
+const { config } = await import(${JSON.stringify(new URL("../src/config.mjs", import.meta.url).href)})
+console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
+    try {
+      // The migration logs to stdout too, so take the last line.
+      const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
+      const out = JSON.parse(stdout.trim().split("\n").pop())
+      assert.equal(out.proxyUrl, "http://u:p@1.2.3.4:8080", "keeps the first usable entry, blank skipped")
+      const disk = JSON.parse(fs.readFileSync(cfgPath, "utf8"))
+      assert.equal("proxyUrls" in disk, false, "the dead key is dropped from disk")
+      assert.equal(disk.proxyUrl, "http://u:p@1.2.3.4:8080", "and written under the new name")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("syncModels model-ID validation", () => {
