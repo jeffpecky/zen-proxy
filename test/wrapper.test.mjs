@@ -128,51 +128,70 @@ describe("launcher settings", () => {
 })
 
 describe("model picker generation", () => {
-  test("make-settings.mjs does not add picker rows", () => {
-    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-")), "settings.json")
+  // make-settings exits non-zero without a client key (a settings file with
+  // none 401s on every call), so every case hands it a config that has one.
+  const KEY = "sk-" + "A".repeat(43)
+  function withConfig(fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-"))
+    const out = path.join(dir, "settings.json")
+    const cfgPath = path.join(dir, "zen-proxy.json")
+    fs.writeFileSync(cfgPath, JSON.stringify({ port: 1, apiKeys: [{ id: "x", key: KEY, hash: "h" }] }))
     try {
-      const n = Number(execFileSync("node", [MAKER, "1", out], { encoding: "utf8" }).trim())
+      return fn({ dir, out, cfgPath })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  test("make-settings.mjs does not add picker rows", () => {
+    withConfig(({ out, cfgPath }) => {
+      const n = Number(execFileSync("node", [MAKER, "1", out, cfgPath], { encoding: "utf8" }).trim())
       const cfg = JSON.parse(fs.readFileSync(out, "utf8"))
       assert.ok(n > 0, "found models")
       // 9router does not push its catalog into /model either; the tier aliases
       // below are the whole mechanism, and Claude Code's own lineup stays.
       assert.equal(cfg.modelPicker, undefined, "no picker block, so /model is Claude Code's own list")
       assert.equal(cfg.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:1")
-    } finally {
-      fs.rmSync(path.dirname(out), { recursive: true, force: true })
-    }
+    })
   })
 
   test("it fills ANTHROPIC_AUTH_TOKEN from the proxy's minted client key", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-"))
-    const out = path.join(dir, "settings.json")
-    const cfgPath = path.join(dir, "zen-proxy.json")
-    const key = "sk-" + "A".repeat(43)
-    fs.writeFileSync(cfgPath, JSON.stringify({ port: 1, apiKeys: [{ id: "x", key, hash: "h" }] }))
-    try {
+    withConfig(({ out, cfgPath }) => {
       execFileSync("node", [MAKER, "1", out, cfgPath], { encoding: "utf8" })
       const cfg = JSON.parse(fs.readFileSync(out, "utf8"))
-      assert.equal(cfg.env.ANTHROPIC_AUTH_TOKEN, key, "Claude Code presents the client key, not `public`")
+      assert.equal(cfg.env.ANTHROPIC_AUTH_TOKEN, KEY, "Claude Code presents the client key, not `public`")
       // Every tier Claude Code offers maps to a served model, so `/model opus`
       // asks for something this proxy actually has.
       const tiers = ["ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]
       for (const k of tiers) assert.ok(cfg.env[k], `${k} mapped`)
       assert.equal(new Set(tiers.map((k) => cfg.env[k])).size, 4, "each tier gets its own model, not one repeated four times")
       assert.equal(cfg.hasCompletedOnboarding, true, "otherwise Claude Code opens its first-run wizard")
+    })
+  })
+
+  test("it refuses to write settings when no client key exists", () => {
+    // The failure this guards: emitting ANTHROPIC_AUTH_TOKEN="public" produces a
+    // file that 401s on every request with nothing naming the cause.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-"))
+    const out = path.join(dir, "settings.json")
+    const cfgPath = path.join(dir, "zen-proxy.json")
+    fs.writeFileSync(cfgPath, JSON.stringify({ port: 1, apiKeys: [] }))
+    try {
+      const r = spawnSync("node", [MAKER, "1", out, cfgPath], { encoding: "utf8" })
+      assert.notEqual(r.status, 0, "exits non-zero")
+      assert.match(r.stderr, /no client key/, "names the problem")
+      assert.equal(fs.existsSync(out), false, "and writes no file")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test("it falls back to the shipped catalog when the proxy is unreachable", () => {    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-picker-"))
-    const out = path.join(dir, "settings.json")
-    try {
-      const n = Number(execFileSync("node", [MAKER, "1", out], { encoding: "utf8" }).trim())
+  test("it falls back to the shipped catalog when the proxy is unreachable", () => {
+    withConfig(({ out, cfgPath }) => {
+      const n = Number(execFileSync("node", [MAKER, "1", out, cfgPath], { encoding: "utf8" }).trim())
       const shipped = JSON.parse(fs.readFileSync(path.join(REPO, "models.json"), "utf8")).models
       assert.equal(n, shipped.length, "used models.json instead of an empty list")
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
+    })
   })
 })
 

@@ -104,16 +104,27 @@ if (-not (Test-ZenProxy)) {
     } -ArgumentList $main, $port, $log, $runFlag
 }
 
-# ---- 4. Build settings that list every free model -------------------------
+# ---- 4. Build settings that point at this proxy ---------------------------
 $settings = Join-Path $env:TEMP ("zen-claude-settings." + [guid]::NewGuid().ToString() + ".json")
 $maker = Join-Path $here "make-settings.mjs"
 if (-not (Test-Path $maker)) { $maker = Join-Path $root "bin\make-settings.mjs" }
 
+# A first boot creates the config beside zen-proxy.mjs and mints the key into
+# it, so look again now: a launcher that found nothing before starting the proxy
+# would otherwise hand make-settings an empty path and no credential.
+if (-not $config) {
+    foreach ($c in @((Join-Path $root "zen-proxy.json"), (Join-Path (Split-Path $root -Parent) "zen-proxy.json"))) {
+        if (Test-Path $c) { $config = $c; break }
+    }
+}
+
 try {
-    $out = & node $maker $port $settings $config 2>$null
-    $count = if ($out) { [int]($out | Select-Object -Last 1) } else { 0 }
-} catch { $count = 0 }
-if ($count -le 0) { Fail "zen-claude: could not determine the free model list." }
+    & node $maker $port $settings $config
+} catch { }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $settings)) {
+    Remove-Item $settings -ErrorAction SilentlyContinue
+    Fail "zen-claude: could not build the settings file (see the message above)."
+}
 
 try {
     & claude --settings $settings @ClaudeArgs

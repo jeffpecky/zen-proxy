@@ -120,8 +120,13 @@ fi
 
 # ---- 4. Build settings that point at this proxy ----------------------------
 SETTINGS="$(mktemp "${TMPDIR:-/tmp}/zen-claude-settings.XXXXXX.json")"
-if ! COUNT="$(node "$HERE/make-settings.mjs" "$PORT" "$SETTINGS" "$CONFIG" 2>/dev/null)" || [ "${COUNT:-0}" -eq 0 ]; then
-  die "zen-claude: could not determine the free model list."
+# A first boot creates the config beside zen-proxy.mjs and mints the key into
+# it, so a launcher that found no config beforehand must look again now —
+# otherwise make-settings gets an empty path and no credential to hand over.
+[ -n "$CONFIG" ] || { for c in "$ROOT/zen-proxy.json" "$ROOT/../zen-proxy.json"; do [ -f "$c" ] && { CONFIG="$c"; break; }; done; }
+if ! node "$HERE/make-settings.mjs" "$PORT" "$SETTINGS" "$CONFIG"; then
+  rm -f "$SETTINGS" 2>/dev/null
+  die "zen-claude: could not build the settings file (see the message above)."
 fi
 
 # Not `exec`: exec would replace this shell and the EXIT trap would never run, so

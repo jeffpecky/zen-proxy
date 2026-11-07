@@ -23,24 +23,25 @@ if (!configPath) {
   if (fs.existsSync(guess)) configPath = guess.pathname.replace(/^\/([A-Za-z]:)/, "$1")
 }
 
-// The caller's credential. A client key is required on every call, so `public`
-// would be a 401. Read it from the config file the launcher already resolved —
-// the plaintext is there so the dashboard can show and copy it.
+// The caller's credential. A client key is required on every call, so there is
+// no usable fallback: a settings file without one 401s on every request with a
+// message that points at nothing. Read it from the config file the launcher
+// already resolved — the plaintext is there so the dashboard can show and copy
+// it — and exit non-zero rather than emitting a file that cannot work.
 function loadToken() {
   if (!configPath) {
     console.error("make-settings: no config path — the proxy mints its key at boot; pass its zen-proxy.json")
-    return "public"
+    process.exit(2)
   }
   try {
     const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"))
     const key = cfg.apiKeys?.[0]?.key
     if (typeof key === "string" && key.startsWith("sk-")) return key
     console.error(`make-settings: no client key in ${configPath} — start zen-proxy once so it mints one`)
-    return "public"
   } catch (err) {
     console.error(`make-settings: cannot read ${configPath}: ${err.message}`)
-    return "public"
   }
+  process.exit(2)
 }
 const token = loadToken()
 
