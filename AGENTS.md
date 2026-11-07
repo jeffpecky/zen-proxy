@@ -73,16 +73,19 @@ JA4 `t13d1714h1_5b57614c22b0_43ade6aba3df`, JA3 `d871d02cecbde59abbf8f4806134add
 
 Rotating the session id alone does nothing: the id rides *inside* a keep-alive
 TLS connection, and the bucket is keyed on that connection's exit. `rotateEgress()`
-therefore drops all three:
+therefore drops both halves:
 
-1. minted identity pair (`identityPool.delete`)
-2. that egress's wreq session (`resetTlsSession(lastProxyUrl)`)
-3. proxy cursor stepped to the next entry (`advanceProxy`)
+1. minted identity pair (`identityPool.delete`, or an epoch bump for a
+   caller-supplied id that we translated)
+2. that egress's wreq session (`resetTlsSession(lastProxyUrl)`), so the retry
+   dials a fresh connection with a fresh ClientHello
 
-With **one** proxy (or none) only 1 and 2 happen, and the retry lands on the same
-bucket. The boot log says so explicitly. Measured against `sock2http -warp`:
-four fresh connections all exited from the same IP — a single proxy is a single
-bucket, whatever the socket count.
+It does **not** change the exit IP — there is one configured proxy, so a retry
+through it leaves from the same address. That is the honest limit of the
+mechanism and the boot log plus the 429 log line both say so. Measured against
+`sock2http -warp`: four fresh connections all exited from the same IP — a single
+proxy is a single bucket, whatever the socket count. Escaping a drained bucket
+means pointing `proxyUrl` at a different exit.
 
 ## Parity with 9router's opencode implementation
 
@@ -142,5 +145,5 @@ Deliberately different (do not "fix" these without a reason):
 
 | Env | Config key | Meaning |
 |---|---|---|
-| `PROXY_URLS` | `proxyUrls` | JSON array of egress proxies, round-robin |
+| `PROXY_URL` | `proxyUrl` | one egress proxy, `http(s)://` or `socks5://` |
 | `ZEN_PROXY_WREQ` | — | explicit path to the wreq-js module |

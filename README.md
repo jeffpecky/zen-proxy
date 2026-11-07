@@ -131,7 +131,7 @@ zen-proxy sits in front of that gateway and makes your agent's traffic indisting
 | OpenCode's own tool manifest (the gate refuses a bare `read` stub now) | Attaches the captured v2 manifest (`agent-tools.json`: read/edit/glob/grep/shell/write are the ones whose name your agent maps to) ahead of your tools, renames the mapped calls back to your agent's names, and drops the rest |
 | Streams with `stream_options` and a real `max_completion_tokens` | Mirrors the CLI's shape on health probes, and forwards yours untouched |
 
-**On a `429`, the egress flow rotates — not just the model.** The gate buckets usage by TLS connection × exit IP, so minting a new session id inside the same pooled connection answers `429` forever. zen-proxy drops both halves on the first 429 that arrives: it forgets the minted identity pair and closes the wreq session (`resetTlsSession()`), so the retry dials a fresh connection — and behind a rotating proxy, a fresh exit IP. This is the "restarting fixes it" effect, done per request.
+**On a `429`, the egress flow rotates — not just the model.** The gate buckets usage by TLS connection × exit IP, so minting a new session id inside the same pooled connection answers `429` forever. zen-proxy drops both halves on the first 429 that arrives: it forgets the minted identity pair and closes the wreq session (`resetTlsSession()`), so the retry dials a fresh connection with a fresh ClientHello. This is the "restarting fixes it" effect, done per request. What it does not change is the exit IP — that belongs to the configured proxy, so with the same proxy configured the retry still leaves from the same address.
 
 **Run it with bun if you have it** (`bun zen-proxy.mjs`, or through `zen-proxy`/`zen-claude`, which pick bun when present). It is no longer required — wreq-js supplies the ClientHello under node too — but bun keeps the proxy's own HTTP server on the same BoringSSL stack as the outbound leg.
 
@@ -201,16 +201,16 @@ Upstream still calls the anonymous `public` tier by default, which shares a per-
 <details>
 <summary>Egress proxy</summary>
 
-Set one proxy in Settings → *Egress proxy* (or `PROXY_URLS` / `proxyUrls`) and every upstream call tunnels through it instead of going out of this machine. `Test proxy` dials `opencode.ai` through it with the same wreq-js session real traffic uses, and reports the status and round-trip time — a proxy that answers a plain `fetch` is not necessarily one the free-tier gate accepts, because the verdict depends on the TLS stack.
+Set one proxy in Settings → *Egress proxy* (or `PROXY_URL` / `proxyUrl`) and every upstream call tunnels through it instead of going out of this machine. `Test proxy` dials `opencode.ai` through it with the same wreq-js session real traffic uses, and reports the status and round-trip time — a proxy that answers a plain `fetch` is not necessarily one the free-tier gate accepts, because the verdict depends on the TLS stack.
 
 ```
 http://user:pass@host:8080
 socks5://host:1080
 ```
 
-The saved value is shown masked (`http://****:****@host:8080`); press the eye to reveal it, or clear the field and type a new one. A masked value saved back unchanged keeps the stored credential rather than writing literal asterisks.
+The saved value is shown masked (`http://****:****@host:8080`); press the eye to reveal it, or clear the field and type a new one. A masked value saved back unchanged keeps the stored credential rather than writing literal asterisks. Clearing the field goes direct again.
 
-A single proxy is a single exit IP, so a 429 retry lands on the same quota bucket. `proxyUrls` still accepts a list and rotates round-robin across it, which is what actually escapes a drained bucket — but the dashboard exposes one, which is the common case.
+One proxy, not a pool. A proxy is one exit IP, so a 429 retry through it lands in the same bucket however many sockets are opened — the way out of a drained bucket is a different exit, which means changing the field.
 </details>
 
 <details>

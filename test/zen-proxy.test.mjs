@@ -2390,11 +2390,11 @@ describe("sanitize / maskKey", () => {
 
   test("sanitize masks proxy credentials and nothing else", () => {
     // A proxy URL is bought and carries user:pass; host and port are what tell
-    // two of them apart, so only the userinfo is replaced.
-    const out = zp.sanitize({
-      proxyUrls: ["http://bob:s3cret@127.0.0.1:8080", "socks5://10.0.0.9:1080"],
-    })
-    assert.deepEqual(out.proxyUrls, ["http://****:****@127.0.0.1:8080", "socks5://10.0.0.9:1080"])
+    // it apart from another, so only the userinfo is replaced.
+    const out = zp.sanitize({ proxyUrl: "http://bob:s3cret@127.0.0.1:8080" })
+    assert.equal(out.proxyUrl, "http://****:****@127.0.0.1:8080")
+    // No credentials, nothing to hide.
+    assert.equal(zp.sanitize({ proxyUrl: "socks5://10.0.0.9:1080" }).proxyUrl, "socks5://10.0.0.9:1080")
     // A URL that fails to parse is passed through rather than dropped: the
     // operator needs to see what they typed in order to fix it.
     assert.equal(zp.maskProxyUrl("not a url"), "not a url")
@@ -2406,26 +2406,22 @@ describe("sanitize / maskKey", () => {
     // working proxy with a literal "****" password — silent, and only visible
     // when the next upstream call fails to tunnel.
     const real = "http://bob:s3cret@127.0.0.1:8080"
-    zp.saveConfig({ proxyUrls: [real] })
+    zp.saveConfig({ proxyUrl: real })
     const readBack = zp.sanitize(zp.config)
-    assert.deepEqual(readBack.proxyUrls, ["http://****:****@127.0.0.1:8080"], "masked on the way out")
-    const req = mockReq({
-      method: "PUT",
-      url: "/api/config",
-      headers: { "content-type": "application/json" },
-      _body: JSON.stringify(readBack),
-    })
-    const res = mockRes()
-    await zp.handleApiConfig(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(zp.config.proxyUrls, [real], "the stored credential survived an unedited save")
+    assert.equal(readBack.proxyUrl, "http://****:****@127.0.0.1:8080", "masked on the way out")
+    const put = (body) =>
+      zp.handleApiConfig(
+        mockReq({ method: "PUT", url: "/api/config", headers: { "content-type": "application/json" }, _body: JSON.stringify(body) }),
+        mockRes(),
+      )
+    await put(readBack)
+    assert.equal(zp.config.proxyUrl, real, "the stored credential survived an unedited save")
     // And a genuinely new value is still accepted.
-    const changed = { ...readBack, proxyUrls: ["http://alice:new@10.0.0.5:3128"] }
-    await zp.handleApiConfig(
-      mockReq({ method: "PUT", url: "/api/config", headers: { "content-type": "application/json" }, _body: JSON.stringify(changed) }),
-      mockRes(),
-    )
-    assert.deepEqual(zp.config.proxyUrls, ["http://alice:new@10.0.0.5:3128"])
+    await put({ ...readBack, proxyUrl: "http://alice:new@10.0.0.5:3128" })
+    assert.equal(zp.config.proxyUrl, "http://alice:new@10.0.0.5:3128")
+    // Clearing the field is how the proxy is turned off.
+    await put({ ...zp.sanitize(zp.config), proxyUrl: "" })
+    assert.equal(zp.config.proxyUrl, "")
   })
 })
 

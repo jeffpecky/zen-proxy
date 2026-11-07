@@ -213,18 +213,22 @@ arbiter: a green unit test proves wiring, not that the upstream agrees.
    epoch bumped, so the memo hands out a fresh id instead of replaying the
    refused one (a translated id memoized without an epoch is the subtle version
    of "rotating the session changes nothing").
-2. `resetTlsSession(lastProxyUrl)` — closes that egress's pooled connection.
-3. `advanceProxy()` — steps `proxyCursor` so the next `upstreamFetch` uses the
-   next entry in `proxyUrls`.
+2. `resetTlsSession(lastProxyUrl)` — closes that egress's pooled connection, so
+   the retry dials a fresh one with a fresh ClientHello.
+
+There is no step 3. The exit IP belongs to `proxyUrl`, and there is one of
+those: a retry through the same proxy leaves from the same address, so it lands
+in the same bucket. The boot log and the 429 log line both say so rather than
+letting "rotated" imply a new exit.
 
 Then the existing ladder runs: same-model retries (`retriesPerModel`, default 2),
 then BYOK escalation for a genuinely spent allowance, then the next candidate
 model. A 429 that survives all of that surfaces as 429 to the caller.
 
-Why all three: rotating only the id rides the same socket; rotating only the
-socket keeps the same identity; doing both without a second proxy still lands on
-the same exit IP. The boot log states which of these the current config can
-actually do.
+Why both: rotating only the id rides the same socket; rotating only the socket
+keeps the same identity. Both are needed, and neither is sufficient on its own
+when the bucket itself is drained — only a different exit is, which the operator
+does by setting a different proxy.
 
 ## Push-signal design (9router: removed same day, superseded)
 

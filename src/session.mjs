@@ -3,7 +3,7 @@
 import { randomBytes, createHash } from "node:crypto"
 import { config } from "./config.mjs"
 import { clientIp, ipOmit } from "./net.mjs"
-import { advanceProxy, lastProxyUrl, resetTlsSession } from "./tls.mjs"
+import { lastProxyUrl, resetTlsSession } from "./tls.mjs"
 
 
 // opencode's free tier requires every request to carry session identity: upstream
@@ -185,10 +185,15 @@ function identityFor(req, now = Date.now()) {
 // egress flow is in a drained bucket": upstream keys the free tier on the TLS
 // connection's exit, and the session id rides inside that connection. Rotating
 // the minted identity alone therefore changes nothing — the next request reuses
-// the wreq keep-alive socket. The retry ladder drops all three together:
-// forget the identity, close that egress's TLS session, and step the proxy
-// cursor to the next exit IP. A single-entry proxy list (or none) can only
-// manage the first two; the boot log says so.
+// the wreq keep-alive socket. So the retry ladder drops both halves together:
+// forget the minted identity, and close the pooled TLS session so the retry
+// dials a fresh one with a new ClientHello.
+//
+// What it does NOT do is change the exit IP. That is a property of the
+// configured proxy, not of this function: a retry through the same proxy leaves
+// from the same IP, so it lands in the same bucket. Only the operator retyping
+// the proxy field escapes a drained one — the caller is told this in the log
+// line rather than left believing rotation did more than it did.
 function rotateEgress(req) {
   // A caller that brought its own session keeps it — rewriting another
   // client's identity is not ours to do. That holds only for an id already in
@@ -202,7 +207,6 @@ function rotateEgress(req) {
     identityPool.delete(identityBucketKey(req))
   }
   resetTlsSession(lastProxyUrl)
-  return advanceProxy()
 }
 
 function projectHash() {

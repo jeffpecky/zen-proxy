@@ -32,7 +32,7 @@ import { CONFIG_PATH, config, writeConfigFile } from "./src/config.mjs"
 import { log } from "./src/log.mjs"
 import { server, startConfigWatch } from "./src/server.mjs"
 import { scheduleSync, scheduleUA, syncModels, refreshUA } from "./src/sync.mjs"
-import { loadWreq, maskProxyUrl, proxyList } from "./src/tls.mjs"
+import { loadWreq, maskProxyUrl } from "./src/tls.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -78,13 +78,13 @@ server.listen(config.port, config.host, () => {
         log(`✗  ${err.message}`)
         log("   there is no fallback transport: every upstream call will fail until it loads")
       })
-    const list = proxyList()
-    if (list.length) {
-      log(`egress: ${list.length} proxy${list.length === 1 ? "" : " list"} — ${list.map(maskProxyUrl).join(", ")}`)
-      // A 429 rotates the session and re-dials, but a single exit IP is a
-      // single bucket: re-dialling it lands on the same one. Say it once
-      // rather than letting "rotation" imply more than it delivers.
-      if (list.length === 1) log("   one proxy = one exit IP, so a 429 retry hits the same bucket; add more entries to rotate")
+    const egress = config.proxyUrl
+    if (egress) {
+      log(`egress: ${maskProxyUrl(egress)}`)
+      // One proxy is one exit IP, so a 429 retry leaves from the same bucket.
+      // Say it once rather than letting "the proxy is configured" imply a
+      // rotation this proxy cannot perform.
+      log("   a 429 retry leaves from the same exit IP; change the proxy to escape a drained bucket")
     }
   }
 

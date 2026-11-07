@@ -87,12 +87,14 @@ const DEFAULT_CONFIG = {
   // is stored, so a leaked config file carries no usable credential.
   apiKeys: [],
   defaultZenKey: ENV.ZEN_KEY ?? "",
-  // Egress list. Empty = direct. More than one is what makes the 429 rotation
-  // mean something: a fresh socket to the same IP is the same quota bucket, so
-  // only a different exit IP escapes a drained one. Round-robin per request,
-  // and the 429 ladder steps past the drained entry. Accepts http(s) and
-  // socks5:// (wreq tunnels both).
-  proxyUrls: envJson("PROXY_URLS", []).filter?.((u) => typeof u === "string" && u.trim()) ?? [],
+  // One egress proxy. Empty = direct. Accepts http(s) and socks5:// (wreq
+  // tunnels both). A proxy URL commonly carries user:pass, so it is masked in
+  // everything the dashboard reads back (see sanitize).
+  //
+  // Deliberately not a list: a 429 can only escape its bucket on a DIFFERENT
+  // exit IP, and a list was never the mechanism that delivered one — the
+  // operator picks the exit they want and changes it by retyping the field.
+  proxyUrl: ENV.PROXY_URL ?? "",
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
   // silently replay the request over this machine's real IP — leaking the
   // address the proxy exists to hide, and burning its bucket. Strict means
@@ -268,7 +270,7 @@ function sanitize(cfg) {
   if (out.defaultZenKey) out.defaultZenKey = maskKey(out.defaultZenKey)
   // Same reasoning for the egress proxy: user:pass there is a credential the
   // operator bought, and it is not what the dashboard needs to render.
-  if (Array.isArray(out.proxyUrls)) out.proxyUrls = out.proxyUrls.map(maskProxyUrl)
+  if (out.proxyUrl) out.proxyUrl = maskProxyUrl(out.proxyUrl)
   // The hashes are internal: returning them lets a leaked dashboard response be
   // attacked offline, and nothing in the UI needs them. Ids and names suffice.
   if (Array.isArray(out.apiKeys)) out.apiKeys = out.apiKeys.map(({ hash, ...rest }) => rest)

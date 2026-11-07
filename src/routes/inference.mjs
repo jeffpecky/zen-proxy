@@ -14,7 +14,7 @@ import { collectChatCompletion, collectResponses, headersWall, responsesChunksAs
 import { relayAnthropicStream, relayStream } from "../relay-chat.mjs"
 import { stripToolCalls, stripUnpinnedCalls } from "../sse.mjs"
 import { relayChatAsResponsesStream, relayResponsesPassthrough, relayResponsesStream, responsesRequest, withStreamUsage } from "../relay-responses.mjs"
-import { maskProxyUrl, upstreamFetch } from "../tls.mjs"
+import { upstreamFetch } from "../tls.mjs"
 import { anthropicError, anthropicToChatBody, chatToAnthropic } from "../wire/anthropic.mjs"
 import { chatToResponses, filterResponsesOutput, responsesInputItemArray, responsesInputToChatBody, responsesToChat, sanitizeResponsesItems } from "../wire/responses.mjs"
 
@@ -179,10 +179,14 @@ async function handleMessages(req, res) {
       // before anything retries, so the next attempt (same model, next
       // candidate, or BYOK) arrives on a fresh flow.
       if (upstreamRes.status === 429) {
-        const nextProxy = rotateEgress(req)
+        rotateEgress(req)
         if (!rotated429) {
           rotated429 = true
-          log(`   429 — rotated identity + TLS session${nextProxy ? " → " + maskProxyUrl(nextProxy) : " (no proxy listed: same exit IP)"}`)
+          log(
+            config.proxyUrl
+              ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
+              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+          )
         }
       }
       // The one 429 that is the caller's own spent allowance: retry the same
@@ -481,10 +485,14 @@ async function handleChat(req, res, responsesRoute = false) {
       // flow (TLS connection × exit IP), so identity, TLS session and exit IP
       // move together before the retry ladder continues.
       if (upstreamRes.status === 429) {
-        const nextProxy = rotateEgress(req)
+        rotateEgress(req)
         if (!rotated429) {
           rotated429 = true
-          log(`   429 — rotated identity + TLS session${nextProxy ? " → " + maskProxyUrl(nextProxy) : " (no proxy listed: same exit IP)"}`)
+          log(
+            config.proxyUrl
+              ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
+              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+          )
         }
       }
       // Same BYOK escalation as the Anthropic loop: a genuinely spent identity

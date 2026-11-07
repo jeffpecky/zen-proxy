@@ -127,31 +127,13 @@ function maskProxyUrl(proxyUrl) {
 }
 
 
-// The configured egress list. Empty = direct (the behaviour before proxies).
-// One entry is still worth having: it is the only way a 429 can land on a
-// different exit IP, since a fresh socket to the same IP is the same bucket.
-let proxyCursor = 0
-
-function proxyList() {
-  return Array.isArray(config.proxyUrls) ? config.proxyUrls.filter((u) => typeof u === "string" && u.trim()) : []
-}
-
-// Round-robin by default (a pool with N members should spread load), unless a
-// caller pins one.
-function pickProxy() {
-  const list = proxyList()
-  if (!list.length) return null
-  return list[proxyCursor++ % list.length]
-}
-
-// A 429 means this egress is drained: move the cursor past it before the retry
-// so the next attempt cannot land on the same bucket. A single-entry list has
-// nowhere else to go — the caller is told that at boot.
-function advanceProxy() {
-  const list = proxyList()
-  if (!list.length) return null
-  proxyCursor++
-  return list[proxyCursor % list.length]
+// The configured egress, or null for a direct connection. One value, not a
+// list: the operator picks the exit they want, and a 429 either escapes it (the
+// operator retyped the field) or it does not — stepping through a pool never
+// bought a different bucket that the operator had not already paid for.
+function configuredProxy() {
+  const u = config.proxyUrl
+  return typeof u === "string" && u.trim() ? u.trim() : null
 }
 
 
@@ -244,7 +226,7 @@ let lastProxyUrl = null
 
 async function upstreamFetch(url, init = {}) {
   if (sessionOverride) return sessionOverride(url, init)
-  const proxyUrl = pickProxy()
+  const proxyUrl = configuredProxy()
   lastProxyUrl = proxyUrl
   // There is exactly one transport. If the addon will not load or a session
   // cannot be created, this throws — it must never fall back to Node's TLS,
@@ -290,10 +272,7 @@ export {
   tlsSessions,
   proxyKey,
   maskProxyUrl,
-  proxyCursor,
-  proxyList,
-  pickProxy,
-  advanceProxy,
+  configuredProxy,
   tlsSessionGet,
   resetTlsSession,
   tlsFetch,

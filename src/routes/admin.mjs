@@ -154,17 +154,13 @@ async function handleApiConfig(req, res) {
       cleaned.autoSync = toBool(cleaned.autoSync, config.autoSync)
       cleaned.autoUA = toBool(cleaned.autoUA, config.autoUA)
       cleaned.injectSession = toBool(cleaned.injectSession, config.injectSession)
-      if (!Array.isArray(cleaned.proxyUrls)) cleaned.proxyUrls = config.proxyUrls
+      if (typeof cleaned.proxyUrl !== "string") cleaned.proxyUrl = config.proxyUrl
       else {
-        cleaned.proxyUrls = cleaned.proxyUrls
-          .filter((u) => typeof u === "string" && u.trim())
-          // The dashboard reads config back masked, so an unedited save echoes
-          // `****:****@host`. Writing that back would replace a working
-          // credential with asterisks; keep the stored value it masks instead.
-          .map((u) => {
-            const stored = config.proxyUrls.find((saved) => maskProxyUrl(saved) === u)
-            return stored ?? u
-          })
+        const submitted = cleaned.proxyUrl.trim()
+        // The dashboard reads config back masked, so an unedited save echoes
+        // `****:****@host`. Writing that back would replace a working
+        // credential with asterisks; keep the stored value it masks instead.
+        cleaned.proxyUrl = submitted && maskProxyUrl(config.proxyUrl) === submitted ? config.proxyUrl : submitted
       }
       if (cleaned.probeAuth != null && !["auto", "key", "anonymous"].includes(String(cleaned.probeAuth))) {
         cleaned.probeAuth = "auto"
