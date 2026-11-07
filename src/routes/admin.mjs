@@ -1,5 +1,5 @@
 // Dashboard and admin routes, including their auth and origin guards.
-import { dashboardAuthRequired, listApiKeys, regenerateApiKey, revokeApiKey } from "../apikeys.mjs"
+import { dashboardAuthRequired, listApiKeys, regenerateApiKey, resolveApiKey, revokeApiKey } from "../apikeys.mjs"
 // re-exported below for the router
 import { loadShippedModels } from "../catalogs.mjs"
 import { DEFAULT_CONFIG, config, isFallbackModelsPinned, maskKey, sanitize, saveConfig, setFallbackModelsPinned } from "../config.mjs"
@@ -14,8 +14,19 @@ import { num, textOf, toBool } from "../util.mjs"
 import { anthropicError, anthropicSystemText } from "../wire/anthropic.mjs"
 
 
+// A model call needs a client key, an admin read needs the password — this
+// route serves both jobs, so it accepts either. It used to require the DASHBOARD
+// password, which meant an SDK pointed at /v1/models with its API key (the key
+// it already sends on /v1/messages) was refused, and so was the launcher's own
+// catalog read when no password was configured at all.
 async function handleModels(req, res) {
-  if (!adminAuth(req, res)) return
+  const presented = bearer(req) || apiKeyHeader(req)
+  const password = String(config.adminPassword ?? "")
+  const ok =
+    (password && safeEqual(presented, password)) ||
+    Boolean(resolveApiKey(presented)) ||
+    !dashboardAuthRequired()
+  if (!ok) return json(res, 401, { error: "unauthorized" })
   const cache = await fetchModels()
   json(res, 200, { object: "list", data: cache.data, ok: cache.ok })
 }

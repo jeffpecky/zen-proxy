@@ -2230,12 +2230,30 @@ describe("fetchModels", () => {
 })
 
 describe("handleModels", () => {
-  test("requires the admin password when set", async () => {
+  test("refuses a request with no credential at all", async () => {
     zp.saveConfig({ adminPassword: "admin-1" })
-    const req = mockReq({ headers: {} })
+    const req = mockReq({ _anonymous: true, headers: {} })
     const res = mockRes()
     await zp.handleModels(req, res)
     assert.equal(res.state.status, 401)
+  })
+
+  test("accepts a client key — an SDK lists models with the key it inference-calls with", async () => {
+    // This route used to demand the DASHBOARD password, so `GET /v1/models`
+    // with the key already used on /v1/messages was 401.
+    zp.saveConfig({ adminPassword: "admin-1", cacheMs: 0 })
+    const { key } = zp.createApiKey("models-reader")
+    globalThis.fetch = routeFetch([["/models", () => jsonResponse({ data: [{ id: "space-bunny-free" }] })]])
+    const res = mockRes()
+    await zp.handleModels(mockReq({ method: "GET", url: "/v1/models", headers: { authorization: `Bearer ${key}` } }), res)
+    assert.equal(res.state.status, 200)
+  })
+
+  test("still accepts the dashboard password", async () => {
+    zp.saveConfig({ adminPassword: "admin-1" })
+    const res = mockRes()
+    await zp.handleModels(mockReq({ method: "GET", url: "/v1/models", headers: { authorization: "Bearer admin-1" } }), res)
+    assert.equal(res.state.status, 200)
   })
 
   test("serves model list with valid key", async () => {

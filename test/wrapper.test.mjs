@@ -73,6 +73,9 @@ describe("launcher settings", () => {
     assert.equal(cfg.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:8181")
     assert.match(cfg.env.ANTHROPIC_AUTH_TOKEN, /^sk-/, "a client key placeholder, not `public`")
     assert.ok(cfg.env.ANTHROPIC_MODEL)
+    // Claude Code appends the path itself; a /v1 suffix here would make the
+    // proxy see /v1/v1/messages and 404.
+    assert.equal(cfg.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:8181")
   })
 
   test("both launchers use --settings instead of exporting env", () => {
@@ -154,6 +157,11 @@ describe("model picker generation", () => {
       execFileSync("node", [MAKER, "1", out, cfgPath], { encoding: "utf8" })
       const cfg = JSON.parse(fs.readFileSync(out, "utf8"))
       assert.equal(cfg.env.ANTHROPIC_AUTH_TOKEN, key, "Claude Code presents the client key, not `public`")
+      // Every tier Claude Code offers maps to a served model, so `/model opus`
+      // asks for something this proxy actually has.
+      for (const k of ["ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]) {
+        assert.ok(cfg.env[k], `${k} mapped`)
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
