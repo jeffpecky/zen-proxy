@@ -32,8 +32,9 @@ The import graph is acyclic and one-directional: `util`/`log` are leaves,
 If you add a module, keep it that way — a cycle here means a live binding gets
 read before it is assigned.
 
-Tests: `node --test test/zen-proxy.test.mjs` (set `ZEN_TLS=0` in tests — they stub
-`globalThis.fetch`, and the wreq transport would bypass the stub).
+Tests: `node --test test/zen-proxy.test.mjs`. They stub `globalThis.fetch` and
+install it as the upstream transport via `setTlsSessionOverride()` — there is no
+`ZEN_TLS=0`; production always dials through wreq-js.
 `npm run check` is the fast syntax + import check.
 
 **The case study for everything below is
@@ -63,7 +64,7 @@ Node's TLS is refused; a mediocre one over Bun's is not.
 |---|---|
 | wreq-js + proxy | **200** |
 | wreq-js direct | **200** |
-| `ZEN_TLS=0` (Node native TLS) | **429 FreeUsageLimitError** |
+| Node native TLS (before this change) | **429 FreeUsageLimitError** |
 
 Handshake parity with real Bun 1.3.14, measured via tls.peet.ws:
 JA4 `t13d1714h1_5b57614c22b0_43ade6aba3df`, JA3 `d871d02cecbde59abbf8f4806134addf`.
@@ -142,5 +143,4 @@ Deliberately different (do not "fix" these without a reason):
 | Env | Config key | Meaning |
 |---|---|---|
 | `PROXY_URLS` | `proxyUrls` | JSON array of egress proxies, round-robin |
-| `ZEN_TLS=0` | — | disable the wreq transport (tests only: the suite stubs `globalThis.fetch`) |
 | `ZEN_PROXY_WREQ` | — | explicit path to the wreq-js module |

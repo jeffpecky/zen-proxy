@@ -46,6 +46,7 @@ export {
   OPENCODE_TLS_PROFILE,
   resetTlsSession,
   upstreamFetch,
+  setTlsSessionOverride,
 } from "./tls.mjs"
 export {
   clientIp,

@@ -1,10 +1,30 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hasCompletedOnboarding": true,
   "env": {
     "ANTHROPIC_BASE_URL": "http://127.0.0.1:8181",
     "ANTHROPIC_AUTH_TOKEN": "sk-REPLACE-WITH-YOUR-CLIENT-KEY",
-    "ANTHROPIC_MODEL": "space-bunny-free",
+    "ANTHROPIC_MODEL": "mimo-v2.6-flash-free",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "nemotron-3.5-super-vl-free",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3-flash-free",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash-free",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "mimo-v2.6-flash-free",
     "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1"
+  },
+  "modelPicker": {
+    "replaceBuiltInOptions": true,
+    "options": [
+      { "model": "mimo-v2.6-flash-free", "label": "mimo-v2.6-flash-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "big-pickle", "label": "big-pickle", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "nemotron-3.5-lightning-free", "label": "nemotron-3.5-lightning-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "deepseek-v4.1-flash-free", "label": "deepseek-v4.1-flash-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "nemotron-3.5-super-vl-free", "label": "nemotron-3.5-super-vl-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "glm-5.3-flash-free", "label": "glm-5.3-flash-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "beam-free", "label": "beam-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "flint-40b-free", "label": "flint-40b-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "pulse-alpha-free", "label": "pulse-alpha-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" },
+      { "model": "crouton-alpha-free", "label": "crouton-alpha-free", "description": "free Zen model via zen-proxy", "behavesAs": "claude-sonnet-4-5" }
+    ]
   },
   "permissions": {
     "defaultMode": "acceptEdits"

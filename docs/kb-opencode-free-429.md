@@ -70,7 +70,7 @@ have to be right.
 - `node --test test/zen-proxy.test.mjs` green.
 - Proxy log shows stable `200`s and **no** `429 — rotated` lines during normal use.
 - Three-way control (same body, same minute): wreq+proxy 200, wreq direct 200,
-  `ZEN_TLS=0` 429. If all three agree, the bucket is drained — stop bisecting.
+  a native-TLS 429. If all three agree, the bucket is drained — stop bisecting.
 
 ---
 

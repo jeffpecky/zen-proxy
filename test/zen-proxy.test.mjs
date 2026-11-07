@@ -13,8 +13,6 @@ const isWindows = process.platform === "win32"
 
 // Must be set before importing the module (CONFIG_PATH is computed at load).
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-proxy-test-"))
-// Upstream always goes through the wreq TLS transport; tests stub fetch.
-process.env.ZEN_TLS = "0"
 process.env.ZEN_PROXY_CONFIG = path.join(tmpDir, "zen-proxy.json")
 delete process.env.PORT
 delete process.env.HOST
@@ -34,6 +32,10 @@ delete process.env.AUTO_SYNC_MS
 
 const zp = await import("../src/index.mjs")
 const originalFetch = globalThis.fetch
+// Tests answer from the stubbed globalThis.fetch. The transport swap is a test
+// seam, not an env var: production always dials through wreq-js, so there is no
+// ZEN_TLS=0 switch that could silently put a real deployment on Node's TLS.
+zp.setTlsSessionOverride((url, init) => globalThis.fetch(url, init))
 after(() => {
   globalThis.fetch = originalFetch
   fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -2580,6 +2582,21 @@ describe("config hot-reload is wired, not just defined (crash regression)", () =
 })
 
 describe("router / health", () => {
+  test("a base URL configured with /v1 still resolves (no /v1/v1 404)", async () => {
+    // Cline/Roo/Aider need `/v1` in their base URL; Claude Code appends
+    // `/v1/messages` itself. Both must land on the same handler.
+    const { prompt } = (() => ({ prompt: "hi" }))()
+    globalThis.fetch = routeFetch([["/chat/completions", () => sseResponse(["ok"])]])
+    for (const url of ["/v1/messages", "/v1/v1/messages"]) {
+      const res = mockRes()
+      await zp.router(
+        mockReq({ method: "POST", url, headers: { "content-type": "application/json" }, _body: JSON.stringify({ model: zp.config.fallbackModels[0], max_tokens: 8, messages: [{ role: "user", content: prompt }] }) }),
+        res,
+      )
+      assert.notEqual(res.state.status, 404, `${url} must route`)
+    }
+  })
+
   // /health is cache-only (audit #17): an unauthenticated route must not drive
   // an upstream fetch per poll. The tests warm the cache the way any real
   // traffic does — one catalog fetch — then assert what /health reports.

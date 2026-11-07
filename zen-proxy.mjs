@@ -32,7 +32,7 @@ import { CONFIG_PATH, config, writeConfigFile } from "./src/config.mjs"
 import { log } from "./src/log.mjs"
 import { server, startConfigWatch } from "./src/server.mjs"
 import { scheduleSync, scheduleUA, syncModels, refreshUA } from "./src/sync.mjs"
-import { loadWreq, maskProxyUrl, proxyList, TLS_ENABLED } from "./src/tls.mjs"
+import { loadWreq, maskProxyUrl, proxyList } from "./src/tls.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -71,10 +71,7 @@ server.listen(config.port, config.host, () => {
   // which transport this process actually got, once, at boot. There is no
   // second transport to fall back to, so a load failure is fatal to every
   // upstream call and must read that way rather than as a warning.
-  if (!TLS_ENABLED) {
-    log("TLS transport disabled (ZEN_TLS=0) — a test-only mode: free-tier requests")
-    log("will be refused with 429 unless a Zen key is configured.")
-  } else {
+  {
     loadWreq()
       .then(() => log("TLS transport: wreq-js (Bun ClientHello profile)"))
       .catch((err) => {

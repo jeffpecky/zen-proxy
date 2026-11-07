@@ -479,8 +479,12 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
       </div>
       <label>Responses-API models (json array — patterns may end in *)</label>
       <textarea id="cfgResponses"></textarea>
-      <label>Egress proxies (json array — round-robin, 429 steps to the next exit IP)</label>
-      <textarea id="cfgProxies" placeholder='["http://127.0.0.1:8001"]'></textarea>
+      <label>Egress proxies <span class="hint">(json array — round-robin; on 429 the proxy steps to the next exit IP)</span></label>
+      <textarea id="cfgProxies" placeholder='["http://127.0.0.1:8001"]' spellcheck="false"></textarea>
+      <div class="hint" style="margin-top:4px">
+        One entry is a single exit IP, so a 429 retry lands on the same bucket. Add more to actually rotate.
+        Leave empty to go direct.
+      </div>
       <div class="row" style="margin-top:22px">
         <button class="primary" onclick="saveConfig()">Save &amp; apply</button>
         <button onclick="reloadConfig()">Discard / reload</button>

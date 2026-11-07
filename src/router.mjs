@@ -18,7 +18,14 @@ async function router(req, res) {
   // regularly produce "/v1/chat/completions/" and the exact match used to 404
   // it with no hint about the cause. The root stays "/", doubled slashes stay
   // a 404, and all-cases trimming is deliberate ("//v1//chat" is not ours).
-  const p = url.pathname !== "/" && url.pathname.endsWith("/") ? url.pathname.replace(/\/+$/, "") : url.pathname
+  let p = url.pathname !== "/" && url.pathname.endsWith("/") ? url.pathname.replace(/\/+$/, "") : url.pathname
+  // A base URL configured as `http://host:port/v1` makes a client that also
+  // appends `/v1/messages` ask for `/v1/v1/messages`. Every OpenAI-shaped agent
+  // needs that `/v1` in its base URL, so the doubling is the operator's easiest
+  // mistake to make — absorb it instead of 404ing on a path that is obviously
+  // meant for us. Only the inference and models routes are un-doubled; nothing
+  // else in this router starts with /v1.
+  if (p.startsWith("/v1/v1/")) p = p.slice(3)
 
   if (req.method === "GET" && (p === "/" || p === "/index.html" || p === "/ui")) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" })

@@ -194,7 +194,11 @@ info ""
 info "Point your AI agent at:"
 info "  baseURL = http://127.0.0.1:$PORT/v1"
 info "  apiKey  = <the client key printed at first boot, or Settings → API key>"
-info "  model   = space-bunny-free   (or any model listed in the dashboard)"
+info "  model   = any model listed in the dashboard"
+info ""
+info "  That /v1 is for OpenAI-shaped agents (Cline, Roo, Aider, ...)."
+info "  Claude Code does not want it: zen-claude sets ANTHROPIC_BASE_URL without"
+info "  the /v1, because it appends /v1/messages itself."
 
 if command -v systemctl >/dev/null 2>&1 && [ -w /etc/systemd/system ]; then
   info ""

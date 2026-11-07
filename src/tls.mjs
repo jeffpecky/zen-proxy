@@ -27,8 +27,8 @@ const __dirname = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 //
 // Loaded lazily and optionally: a checkout without the addon still boots, says
 // so once, and falls back to the native fetch (which is expected to be refused
-// on the free tier). `ZEN_TLS=0` forces the fallback, which is how the tests
-// keep their stubbed globalThis.fetch.
+// on the free tier). Tests replace the transport through setTlsSessionOverride()
+// rather than an env var, so no deployable switch can turn it off.
 const OPENCODE_CIPHERS = [
   "TLS_AES_128_GCM_SHA256",
   "TLS_AES_256_GCM_SHA384",
@@ -57,7 +57,17 @@ const OPENCODE_TLS_PROFILE = {
   enableSignedCertTimestamps: true,
 }
 
-const TLS_ENABLED = ENV.ZEN_TLS !== "0"
+// The test suite replaces this hook with one that answers from the stub instead
+// of dialling. That is how the transport is swapped under test WITHOUT a
+// ZEN_TLS=0 escape hatch: production code always calls the real wreq session, so
+// there is no native-fetch path a misconfiguration could fall into. Previously
+// an env var did this, which meant a shippable switch that silently put the
+// proxy on Node's TLS — the stack the gate 429s.
+let sessionOverride = null
+
+function setTlsSessionOverride(fn) {
+  sessionOverride = typeof fn === "function" ? fn : null
+}
 
 
 let wreqPromise = null
@@ -178,7 +188,7 @@ async function tlsSessionGet(proxyUrl) {
 
 /**
  * Close and forget cached connections. With `proxyUrl`, only that egress —
- * the one a 429 condemned. Without it, every egress (ZEN_TLS reload, shutdown).
+ * the one a 429 condemned. Without it, every egress (config reload, shutdown).
  */
 
 function resetTlsSession(proxyUrl) {
@@ -202,6 +212,7 @@ function resetTlsSession(proxyUrl) {
  */
 
 async function tlsFetch(url, init = {}, proxyUrl = null) {
+  if (sessionOverride) return sessionOverride(url, init)
   const session = await tlsSessionGet(proxyUrl)
   return sessionFetch(session, url, init)
 }
@@ -232,9 +243,7 @@ async function sessionFetch(session, url, init = {}) {
 let lastProxyUrl = null
 
 async function upstreamFetch(url, init = {}) {
-  // ZEN_TLS=0 is a test-only escape hatch: the suite stubs globalThis.fetch and
-  // the wreq transport would bypass the stub.
-  if (!TLS_ENABLED) return fetch(url, init)
+  if (sessionOverride) return sessionOverride(url, init)
   const proxyUrl = pickProxy()
   lastProxyUrl = proxyUrl
   // There is exactly one transport. If the addon will not load or a session
@@ -249,7 +258,6 @@ async function upstreamFetch(url, init = {}) {
 export {
   OPENCODE_CIPHERS,
   OPENCODE_TLS_PROFILE,
-  TLS_ENABLED,
   wreqPromise,
   loadWreq,
   DIRECT_KEY,
@@ -264,6 +272,7 @@ export {
   tlsSessionGet,
   resetTlsSession,
   tlsFetch,
+  setTlsSessionOverride,
   lastProxyUrl,
   upstreamFetch,
 }

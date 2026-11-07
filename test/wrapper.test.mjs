@@ -159,9 +159,10 @@ describe("model picker generation", () => {
       assert.equal(cfg.env.ANTHROPIC_AUTH_TOKEN, key, "Claude Code presents the client key, not `public`")
       // Every tier Claude Code offers maps to a served model, so `/model opus`
       // asks for something this proxy actually has.
-      for (const k of ["ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]) {
-        assert.ok(cfg.env[k], `${k} mapped`)
-      }
+      const tiers = ["ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+      for (const k of tiers) assert.ok(cfg.env[k], `${k} mapped`)
+      assert.equal(new Set(tiers.map((k) => cfg.env[k])).size, 4, "each tier gets its own model, not one repeated four times")
+      assert.equal(cfg.hasCompletedOnboarding, true, "otherwise Claude Code opens its first-run wizard")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
