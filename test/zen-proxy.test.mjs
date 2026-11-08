@@ -2806,6 +2806,17 @@ describe("dashboard XSS hardening (static)", () => {
     }
   })
 
+  test("the dashboard page is not cached by the browser", async () => {
+    // The reported bug: an operator reinstalled, restarted, and still saw the
+    // previous build's Settings page — the response carried no cache-control at
+    // all, so the browser reused its copy and the update looked like it had not
+    // landed.
+    const res = mockRes()
+    await zp.router({ method: "GET", url: "/", headers: { host: "127.0.0.1:8181" }, on() {}, [Symbol.asyncIterator]: async function* () {} }, res)
+    assert.equal(res.state.status, 200)
+    assert.match(String(res.state.headers["cache-control"] ?? ""), /no-store/, "the page must not be cached")
+  })
+
   test("every secret field gets the same masked input plus eye toggle", () => {
     // These are all secrets the operator reads off this page. The client key and
     // the proxy URL each arrived later than the others and were bare inputs.

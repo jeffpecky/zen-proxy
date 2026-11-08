@@ -28,7 +28,11 @@ async function router(req, res) {
   if (p.startsWith("/v1/v1/")) p = p.slice(3)
 
   if (req.method === "GET" && (p === "/" || p === "/index.html" || p === "/ui")) {
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+    // no-store: this page is regenerated on every upgrade, and a browser that
+    // cached the previous build kept serving it after the operator reinstalled
+    // and restarted — the dashboard looked like the update had not landed. The
+    // page is a few tens of KB on loopback; caching it bought nothing.
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store, must-revalidate" })
     return res.end(uiHtml || "<h1>UI not found</h1>")
   }
   if (req.method === "GET" && p.startsWith("/assets/")) {
