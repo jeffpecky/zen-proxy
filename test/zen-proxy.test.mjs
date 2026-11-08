@@ -2444,6 +2444,30 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("an install with an empty password adopts the shipped default", () => {
+    // Builds before the default existed wrote adminPassword: "". Under the
+    // current rules "" means "no login", so such an install would show
+    // "not set — the dashboard is open" forever instead of the documented
+    // 123456, even on loopback. Loopback adopts the default; a public bind
+    // keeps "" alone because it may be a deliberate choice.
+    const run = (host) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-pw-"))
+      const cfgPath = path.join(dir, "zen-proxy.json")
+      fs.writeFileSync(cfgPath, JSON.stringify({ host, port: 45997, adminPassword: "" }))
+      const script = `process.env.ZEN_PROXY_CONFIG=${JSON.stringify(cfgPath)}
+const { config } = await import(${JSON.stringify(new URL("../src/config.mjs", import.meta.url).href)})
+console.log(JSON.stringify({ pw: config.adminPassword }))`
+      try {
+        const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
+        return { live: JSON.parse(stdout.trim().split("\n").pop()).pw, disk: JSON.parse(fs.readFileSync(cfgPath, "utf8")).adminPassword }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    assert.deepEqual(run("127.0.0.1"), { live: "123456", disk: "123456" }, "loopback adopts and persists the default")
+    assert.deepEqual(run("0.0.0.0"), { live: "", disk: "" }, "a public bind is left alone")
+  })
 })
 
 describe("syncModels model-ID validation", () => {
@@ -2829,13 +2853,18 @@ describe("dashboard XSS hardening (static)", () => {
     // the server — a browser cannot open a CONNECT tunnel.
     assert.match(html, /onclick="testProxy\(\)"/, "the proxy field has a test button")
     assert.doesNotMatch(html, /proxyList|proxyUrls\.push/, "one proxy, not a list")
-    // It sits in the right-hand column beside Timeout, not at the bottom of the
-    // page: it is a server setting like the ones around it.
-    const proxy = html.indexOf('id="cfgProxyUrl"')
+    // The client key row is labelled plainly "API key", with no parenthetical.
+    assert.match(html, /<label>API key<\/label>/, "the row is just 'API key'")
+    // The old status line ("client key required · upstream: anonymous public ·
+    // auto→…") sat under the Zen key button and was reported as clutter twice.
+    assert.doesNotMatch(html, /client key required/, "no standing status line under the Zen key")
+    // It sits in the right-hand column directly below Timeout — where the old
+    // "client key required · upstream: …" status line used to be.
     const timeout = html.indexOf('id="cfgTimeout"')
+    const proxy = html.indexOf('id="cfgProxyUrl"')
     const responses = html.indexOf('id="cfgResponses"')
     assert.ok(timeout > 0 && proxy > timeout, "the proxy field follows Timeout")
-    assert.ok(proxy < responses, "and comes before the bottom-of-page textareas")
+    assert.ok(proxy < responses, "and before the bottom-of-page textareas")
   })
 })
 

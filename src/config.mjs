@@ -129,6 +129,15 @@ function setFallbackModelsPinned(value) {
 }
 
 
+// Same test apikeys.mjs uses to decide whether the shipped password is safe to
+// keep. Duplicated here rather than imported: apikeys already imports this
+// module, so importing it back would close a cycle.
+function loopbackHost(host) {
+  const name = String(host ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "")
+  return name === "127.0.0.1" || name === "localhost" || name === "::1"
+}
+
+
 // A corrupt config file must not look like a missing one. The old catch-all
 // said nothing and silently ran on defaults, so a typo in zen-proxy.json
 // (a trailing comma, a hand-edited key) looked exactly like "my settings are
@@ -161,6 +170,20 @@ function loadConfig() {
     } else {
       fallbackModelsPinned = pinnedList != null && pinnedList.length > 0
       if (!fallbackModelsPinned) merged.fallbackModels = loadShippedModels()
+    }
+    // Installs made before the shipped default existed wrote `adminPassword: ""`
+    // — "no login" under the old rules, where the empty string was the normal
+    // state. Under the current rules "" still means "no login", so those installs
+    // would never pick up the `123456` default and would show "not set — the
+    // dashboard is open" forever. Adopt the default on a loopback bind; leave a
+    // deliberate "" on a public bind alone, because there it may be a decision
+    // this cannot distinguish from the legacy state.
+    if (raw.adminPassword === "" && loopbackHost(merged.host)) {
+      merged.adminPassword = DEFAULT_ADMIN_PASSWORD
+      try {
+        writeConfigFile({ ...raw, adminPassword: DEFAULT_ADMIN_PASSWORD })
+        log(`dashboard password set to the default (${DEFAULT_ADMIN_PASSWORD}) — it was empty from an older install`)
+      } catch {}
     }
     // proxyUrls was an array with a round-robin cursor; it is one proxyUrl now.
     // Carry the first entry over (the one the operator was actually using) and

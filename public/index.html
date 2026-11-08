@@ -425,7 +425,7 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
           <label>Port</label><input id="cfgPort" type="number">
           <label>Upstream url</label><input id="cfgUpstream" type="text">
           <label>User-agent (the unlock)</label><input id="cfgUa" type="text">
-          <label>Proxy API key <span class="hint">(what your agent sends as its API key)</span></label>
+          <label>API key</label>
           <div class="secret">
             <input id="cfgApiKey" type="password" readonly spellcheck="false" autocomplete="off">
             <button type="button" class="eye" data-eye="cfgApiKey" title="Show / hide the key" aria-label="Show or hide the API key"></button>
@@ -450,7 +450,6 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
           </div>
           <div class="row" style="gap:8px;margin-top:2px">
             <button type="button" class="primary" onclick="testZenKey()" style="font-size:11px;padding:6px 10px">Test key</button>
-            <span class="hint mono" id="cfgAuth"></span>
             <span class="hint" id="zenKeyHint" style="min-height:16px"></span>
           </div>
           <label>Timeout (ms)</label><input id="cfgTimeout" type="number">
@@ -873,14 +872,8 @@ async function populateConfigForm() {
     : "Leave empty to go direct."
   try {
     const st = await api("/api/status")
-    const auth = st.auth || {}
-    const modeLabel =
-      auth.mode === "byok" ? "upstream: your zen key"
-      : "upstream: anonymous public"
-    const eff = st.effectiveDefault ? " · auto→" + st.effectiveDefault : ""
     config.effectiveDefault = st.effectiveDefault || ""
-    $("cfgDefault").placeholder = eff ? "auto → " + st.effectiveDefault : "(auto)"
-    $("cfgAuth").textContent = "client key required · " + modeLabel + (auth.zenKey ? " (" + auth.zenKey + ")" : "") + eff
+    $("cfgDefault").placeholder = st.effectiveDefault ? "auto → " + st.effectiveDefault : "(auto)"
   } catch {}
 }
 
