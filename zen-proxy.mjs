@@ -36,16 +36,17 @@ import { loadWreq, maskProxyUrl } from "./src/tls.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+let VERSION = "unknown"
+try {
+  VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version
+} catch {}
+
 // `--version` / `-v` and `--help` / `-h`. A daemon that has to be asked for its
 // version by grepping package.json is annoying in bug reports; this is two
 // lines and it lets the installers and issue template both name a build.
 const arg = process.argv[2]
 if (arg === "--version" || arg === "-v") {
-  let version = "unknown"
-  try {
-    version = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version
-  } catch {}
-  console.log(version)
+  console.log(VERSION)
   process.exit(0)
 }
 if (arg === "--help" || arg === "-h") {
@@ -61,33 +62,20 @@ README.md. The dashboard at / edits it live.`)
   process.exit(0)
 }
 
-server.listen(config.port, config.host, () => {
-  log(`zen-proxy listening on http://${config.host}:${config.port}`)
-  log(`upstream ${config.upstream}  UA ${config.ua}  default ${config.defaultModel || "(auto)"}`)
-  log(`config file: ${CONFIG_PATH}  UI: /`)
+server.listen(config.port, config.host, async () => {
+  const base = `http://${config.host}:${config.port}`
 
-  // The gate fingerprints the TLS stack, and the proxy no longer depends on
-  // the runtime for it: wreq-js dials with Bun's ClientHello either way. Say
-  // which transport this process actually got, once, at boot. There is no
-  // second transport to fall back to, so a load failure is fatal to every
-  // upstream call and must read that way rather than as a warning.
-  {
-    loadWreq()
-      .then(() => log("TLS transport: wreq-js (Bun ClientHello profile)"))
-      .catch((err) => {
-        log(`✗  ${err.message}`)
-        log("   there is no fallback transport: every upstream call will fail until it loads")
-      })
-    const egress = config.proxyUrl
-    if (egress) {
-      log(`egress: ${maskProxyUrl(egress)}`)
-      // One proxy is one exit IP, so a 429 retry leaves from the same bucket.
-      // Say it once rather than letting "the proxy is configured" imply a
-      // rotation this proxy cannot perform.
-      log("   a 429 retry leaves from the same exit IP; change the proxy to escape a drained bucket")
-    }
-  }
+  // One banner, printed as a block in the order a caller reads it: identity,
+  // transport, then the credentials, then how to point an agent at it. The
+  // installer prints the same instructions once and they scroll away, so the
+  // boot banner has to stand on its own — and it has to be in one piece. That
+  // means buffering it and writing it once: the TLS line is async, and anything
+  // logged while it is in flight would otherwise splice into the middle.
+  const lines = []
+  const say = (line) => lines.push(line)
 
+  // Created before the banner so the config line can say so on a first boot.
+  let created = false
   if (!fs.existsSync(CONFIG_PATH)) {
     try {
       // fallbackModels is deliberately left out: it comes from models.json, so
@@ -98,8 +86,36 @@ server.listen(config.port, config.host, () => {
       // secrets (ADMIN_PASSWORD / ZEN_KEY from the environment), and a plain
       // writeFileSync here created it world-readable with umask 022.
       writeConfigFile(seed)
-      log(`created default config: ${CONFIG_PATH}`)
+      created = true
     } catch {}
+  }
+
+  say("")
+  say(`zen-proxy ${VERSION} listening on ${base}`)
+  say(`   dashboard    ${base}/`)
+  say(`   config       ${CONFIG_PATH}${created ? " (created)" : ""}`)
+  say(`   upstream     ${config.upstream}`)
+  say(`   UA           ${config.ua}`)
+  say(`   default      ${config.defaultModel || "(auto)"}`)
+
+  // The gate fingerprints the TLS stack, and the proxy no longer depends on
+  // the runtime for it: wreq-js dials with Bun's ClientHello either way. Say
+  // which transport this process actually got, once, at boot. There is no
+  // second transport to fall back to, so a load failure is fatal to every
+  // upstream call and must read that way rather than as a warning.
+  try {
+    await loadWreq()
+    say("   TLS          wreq-js (Bun ClientHello profile)")
+  } catch (err) {
+    say(`   ✗  ${err.message}`)
+    say("      no fallback transport: every upstream call fails until it loads")
+  }
+  if (config.proxyUrl) {
+    say(`   egress       ${maskProxyUrl(config.proxyUrl)}`)
+    // One proxy is one exit IP, so a 429 retry leaves from the same bucket.
+    // Say it once rather than letting "the proxy is configured" imply a
+    // rotation this proxy cannot perform.
+    say("                429 retries leave from the same exit IP; change the proxy to escape a drained bucket")
   }
 
   // Every install gets a client key at boot: it is what the dashboard shows and
@@ -108,21 +124,29 @@ server.listen(config.port, config.host, () => {
   // a bind reachable off this machine replaces it with a random one, so a
   // published dashboard is never openable with the README's value.
   const minted = ensureDefaultKey()
-  if (minted) {
-    if (minted.key) {
-      log("client api key minted — copy it from Settings, or use it directly:")
-      log(`   client api key:     ${minted.key}   (ANTHROPIC_AUTH_TOKEN / OPENAI_API_KEY for model calls)`)
-    }
-    if (minted.adminPassword) {
-      log(
-        minted.replacedDefault
-          ? `dashboard password was the shipped default on a non-loopback bind — replaced with: ${minted.adminPassword}`
-          : `dashboard password minted: ${minted.adminPassword}`,
-      )
-      log("   Settings → change it; this is the login only")
-    }
-    if (minted.key && minted.adminPassword) log("   they are separate: the password never calls models, the key never logs in")
+  if (minted?.key) say(`   client key   ${minted.key}`)
+  if (minted?.adminPassword) {
+    say(`   dashboard pw ${minted.adminPassword}`)
+    if (minted.replacedDefault) say("                (was the shipped default on a non-loopback bind — replaced)")
+    say("                Settings → change it; this is the login only")
   }
+  if (minted?.key && minted?.adminPassword) {
+    say("                separate: the password never calls models, the key never logs in")
+  }
+
+  // The same instructions the installer prints: they scroll out of reach, and
+  // the key above is the one an agent has to be given. Printed every boot
+  // because the key and the port both live in config, which the dashboard edits.
+  say("")
+  say("point your agent at")
+  say(`   baseURL      ${base}/v1`)
+  say("   apiKey       the client key above (or Settings → API key)")
+  say("   model        any model listed in the dashboard")
+  say(`   Claude Code  run zen-claude (it sets ANTHROPIC_BASE_URL to ${base}, no /v1)`)
+  say("")
+
+  // One write, so the block cannot be split by anything else logging meanwhile.
+  log(lines.join("\n"))
 
   startConfigWatch()
 
