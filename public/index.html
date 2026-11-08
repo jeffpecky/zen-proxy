@@ -454,6 +454,17 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
             <span class="hint" id="zenKeyHint" style="min-height:16px"></span>
           </div>
           <label>Timeout (ms)</label><input id="cfgTimeout" type="number">
+          <label>Egress proxy <span class="hint">(optional — exit through it instead of this machine)</span></label>
+          <div class="secret">
+            <input id="cfgProxyUrl" type="password" placeholder="http://user:pass@host:8080" spellcheck="false" autocomplete="off">
+            <button type="button" class="eye" data-eye="cfgProxyUrl" title="Show / hide the proxy URL" aria-label="Show or hide the proxy URL"></button>
+          </div>
+          <div class="row" style="gap:8px;margin-top:2px">
+            <button type="button" class="primary" onclick="testProxy()" style="font-size:11px;padding:6px 10px">Test proxy</button>
+            <span class="hint" id="proxyHint" style="min-height:16px">
+              Leave empty to go direct. The saved value comes back masked — press the eye, or clear it and type a new one.
+            </span>
+          </div>
         </div>
       </div>
       <label>Fallback models (json array — tried in order on 429/5xx)</label>
@@ -479,17 +490,6 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
       </div>
       <label>Responses-API models (json array — patterns may end in *)</label>
       <textarea id="cfgResponses"></textarea>
-      <label>Egress proxy <span class="hint">(optional — exit through it instead of this machine)</span></label>
-      <div class="secret">
-        <input id="cfgProxyUrl" type="password" placeholder="http://user:pass@host:8080" spellcheck="false" autocomplete="off">
-        <button type="button" class="eye" data-eye="cfgProxyUrl" title="Show / hide the proxy URL" aria-label="Show or hide the proxy URL"></button>
-      </div>
-      <div class="row" style="gap:8px;margin-top:2px">
-        <button type="button" class="primary" onclick="testProxy()" style="font-size:11px;padding:6px 10px">Test proxy</button>
-        <span class="hint" id="proxyHint" style="min-height:16px">
-          Leave empty to go direct. The saved value comes back masked — press the eye, or clear it and type a new one.
-        </span>
-      </div>
       <div class="row" style="margin-top:22px">
         <button class="primary" onclick="saveConfig()">Save &amp; apply</button>
         <button onclick="reloadConfig()">Discard / reload</button>

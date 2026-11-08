@@ -2829,6 +2829,13 @@ describe("dashboard XSS hardening (static)", () => {
     // the server — a browser cannot open a CONNECT tunnel.
     assert.match(html, /onclick="testProxy\(\)"/, "the proxy field has a test button")
     assert.doesNotMatch(html, /proxyList|proxyUrls\.push/, "one proxy, not a list")
+    // It sits in the right-hand column beside Timeout, not at the bottom of the
+    // page: it is a server setting like the ones around it.
+    const proxy = html.indexOf('id="cfgProxyUrl"')
+    const timeout = html.indexOf('id="cfgTimeout"')
+    const responses = html.indexOf('id="cfgResponses"')
+    assert.ok(timeout > 0 && proxy > timeout, "the proxy field follows Timeout")
+    assert.ok(proxy < responses, "and comes before the bottom-of-page textareas")
   })
 })
 
