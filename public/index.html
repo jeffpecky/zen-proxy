@@ -278,6 +278,14 @@ label::before { content:"▸ "; color:var(--coral) }
 }
 .secret .eye:hover, .secret .eye:active { transform:translateY(-50%); box-shadow:none; background:var(--paper2); color:var(--ink) }
 .secret .eye svg { width:17px; height:17px; display:block }
+/* The proxy's button is a power switch, not a reveal. Off = dimmed. */
+.secret .eye.toggle { color:var(--ink) }
+.secret .eye.toggle.off { color:var(--muted) }
+.secret .eye.toggle:disabled { opacity:.35; cursor:not-allowed }
+.secret .eye.toggle.off::after {
+  content:""; position:absolute; left:50%; top:50%; width:2px; height:20px;
+  background:var(--coral); transform:translate(-50%,-50%) rotate(45deg); border-radius:2px;
+}
 textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:12.5px }
 .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
 .row .grow { flex:1 }
@@ -455,14 +463,12 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
           <label>Timeout (ms)</label><input id="cfgTimeout" type="number">
           <label>Egress proxy <span class="hint">(optional — exit through it instead of this machine)</span></label>
           <div class="secret">
-            <input id="cfgProxyUrl" type="password" placeholder="http://user:pass@host:8080" spellcheck="false" autocomplete="off">
-            <button type="button" class="eye" data-eye="cfgProxyUrl" title="Show / hide the proxy URL" aria-label="Show or hide the proxy URL"></button>
+            <input id="cfgProxyUrl" type="text" placeholder="http://user:pass@host:8080" spellcheck="false" autocomplete="off">
+            <button type="button" class="eye toggle" id="proxyToggle" title="Use the proxy" aria-label="Use the proxy"></button>
           </div>
           <div class="row" style="gap:8px;margin-top:2px">
             <button type="button" class="primary" onclick="testProxy()" style="font-size:11px;padding:6px 10px">Test proxy</button>
-            <span class="hint" id="proxyHint" style="min-height:16px">
-              Leave empty to go direct. The saved value comes back masked — press the eye, or clear it and type a new one.
-            </span>
+            <span class="hint" id="proxyHint" style="min-height:16px">Leave empty to go direct.</span>
           </div>
         </div>
       </div>
@@ -768,11 +774,12 @@ async function testZenKey() {
 }
 
 // ---- egress proxy -----------------------------------------------------------
-// One proxy, not a list: an operator sets the exit they want and changes it by
-// clearing the field. Masked at rest because a proxy URL routinely carries
-// user:pass; the eye is the only thing that reveals it.
-let savedProxyMasked = ""
-let savedProxyRaw = ""
+// One proxy, not a list. Shown as typed: the dashboard is already behind the
+// admin login, and the operator rotates an exit by retyping the URL — hiding
+// the host and port only made two proxies look the same. The button beside the
+// field is a switch, not a reveal: it turns the tunnel off without erasing what
+// was typed.
+let proxyOn = true
 
 function maskProxy(u) {
   try {
@@ -782,18 +789,31 @@ function maskProxy(u) {
   } catch { return u }
 }
 
-// Tests the typed URL, or the saved one when the field still shows the mask.
 function proxyValue() {
-  const el = $("cfgProxyUrl")
-  const typed = el.value.trim()
-  if (!typed) return ""
-  if (el.dataset.real && typed === el.dataset.mask) return el.dataset.real
-  return typed
+  return $("cfgProxyUrl").value.trim()
+}
+
+function paintProxyToggle() {
+  const btn = $("proxyToggle")
+  const hasUrl = Boolean(proxyValue())
+  btn.classList.toggle("off", !proxyOn)
+  btn.disabled = !hasUrl
+  // A power glyph: it says "on/off", which an eye does not.
+  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>'
+  btn.title = !hasUrl ? "No proxy URL to use" : proxyOn ? "Using the proxy — click to go direct" : "Direct — click to use the proxy"
+  btn.setAttribute("aria-pressed", proxyOn && hasUrl ? "true" : "false")
+  $("proxyHint").textContent = !hasUrl
+    ? "Leave empty to go direct."
+    : proxyOn
+      ? "✓ in use — traffic exits through this proxy"
+      : "off — saved, but traffic goes direct"
 }
 
 async function testProxy() {
   const url = proxyValue()
   if (!url) return toast("Enter a proxy URL first", "bad")
+  // A test always dials the typed URL, even when the switch is off: the point
+  // is to find out whether it works before turning it on.
   $("proxyHint").textContent = "testing " + maskProxy(url) + "…"
   try {
     const r = await api("/api/proxy-test", { method: "POST", body: JSON.stringify({ proxyUrl: url }) })
@@ -858,18 +878,12 @@ async function populateConfigForm() {
   $("cfgRateMax").value = config.rateLimitMax ?? 0
   $("cfgRateWindow").value = config.rateLimitWindowMs ?? 60000
   $("cfgResponses").value = JSON.stringify(config.responsesModels ?? [], null, 2)
-  // One proxy. The saved value arrives masked (it can carry user:pass), so the
-  // field holds the mask and the real string is kept aside for save and test.
-  savedProxyRaw = typeof config.proxyUrl === "string" ? config.proxyUrl : ""
-  savedProxyMasked = savedProxyRaw ? maskProxy(savedProxyRaw) : ""
-  const proxyEl = $("cfgProxyUrl")
-  proxyEl.value = savedProxyMasked
-  proxyEl.dataset.real = savedProxyRaw
-  proxyEl.dataset.mask = savedProxyMasked
-  proxyEl.placeholder = "http://user:pass@host:8080"
-  $("proxyHint").textContent = savedProxyRaw
-    ? "✓ saved — press the eye to reveal it, or clear the field and type a new one"
-    : "Leave empty to go direct."
+  // One proxy, shown as typed — the response is behind the admin login, so
+  // there is nothing to hide from the person reading it.
+  $("cfgProxyUrl").value = typeof config.proxyUrl === "string" ? config.proxyUrl : ""
+  $("cfgProxyUrl").placeholder = "http://user:pass@host:8080"
+  proxyOn = config.proxyEnabled !== false
+  paintProxyToggle()
   try {
     const st = await api("/api/status")
     config.effectiveDefault = st.effectiveDefault || ""
@@ -900,6 +914,7 @@ async function saveConfig() {
   }
   try { body.responsesModels = JSON.parse($("cfgResponses").value || "[]") } catch { toast("Invalid JSON — responses models", "bad"); return }
   body.proxyUrl = proxyValue()
+  body.proxyEnabled = proxyOn
   if ($("cfgZenKey").value !== savedZenKeyMasked) body.defaultZenKey = $("cfgZenKey").value
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify(body) })
@@ -1047,13 +1062,6 @@ function initSecretFields() {
     btn.addEventListener("click", () => {
       const show = input.type === "password"
       input.type = show ? "text" : "password"
-      // A saved secret is stored masked; the eye is what swaps in the real
-      // value, and closing it puts the mask back. Without this the toggle
-      // would only reveal asterisks.
-      if (input.dataset.real) {
-        input.value = show ? input.dataset.real : input.dataset.mask
-        input.dataset.shown = show ? "1" : ""
-      }
       paintEye(btn, show)
       // Keep the caret where it was: toggling the type otherwise drops it.
       const at = input.selectionEnd
@@ -1063,6 +1071,15 @@ function initSecretFields() {
   })
 }
 initSecretFields()
+
+// The proxy's button is a switch, not a reveal: the URL is shown as typed, and
+// this turns the tunnel on or off without erasing what was entered.
+$("proxyToggle").addEventListener("click", () => {
+  proxyOn = !proxyOn
+  paintProxyToggle()
+  toast(proxyOn ? "Proxy on — Save & apply to use it" : "Proxy off — Save & apply to go direct")
+})
+$("cfgProxyUrl").addEventListener("input", paintProxyToggle)
 
 // ---- client API key (mirrors the Zen key field above it) ---------------------
 // One key exists at a time. This row only shows and copies it.

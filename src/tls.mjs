@@ -131,7 +131,12 @@ function maskProxyUrl(proxyUrl) {
 // list: the operator picks the exit they want, and a 429 either escapes it (the
 // operator retyped the field) or it does not — stepping through a pool never
 // bought a different bucket that the operator had not already paid for.
+//
+// `proxyEnabled` is the switch, so turning the tunnel off keeps the URL around
+// for next time. A URL with no switch (an older config, or PROXY_URL only) is
+// treated as enabled, which is what those installs already meant.
 function configuredProxy() {
+  if (config.proxyEnabled === false) return null
   const u = config.proxyUrl
   return typeof u === "string" && u.trim() ? u.trim() : null
 }

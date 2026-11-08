@@ -48,6 +48,7 @@ export {
   resetTlsSession,
   upstreamFetch,
   setTlsSessionOverride,
+  configuredProxy,
 } from "./tls.mjs"
 export {
   clientIp,

@@ -88,13 +88,22 @@ const DEFAULT_CONFIG = {
   apiKeys: [],
   defaultZenKey: ENV.ZEN_KEY ?? "",
   // One egress proxy. Empty = direct. Accepts http(s) and socks5:// (wreq
-  // tunnels both). A proxy URL commonly carries user:pass, so it is masked in
-  // everything the dashboard reads back (see sanitize).
+  // tunnels both).
+  //
+  // Returned UNMASKED by sanitize(): the dashboard is already behind
+  // adminAuth, whoever can read this response already administers the box, and
+  // a proxy URL is rotated by retyping it — hiding the host and port only made
+  // it harder to tell which exit is configured. `proxyEnabled` is the switch
+  // for turning the tunnel off without losing the URL.
   //
   // Deliberately not a list: a 429 can only escape its bucket on a DIFFERENT
   // exit IP, and a list was never the mechanism that delivered one — the
   // operator picks the exit they want and changes it by retyping the field.
   proxyUrl: ENV.PROXY_URL ?? "",
+  // Whether traffic actually goes through proxyUrl. Separate from the URL so
+  // "off for now" does not mean "erase what I typed". Defaults on when a proxy
+  // is configured, so an install that only set PROXY_URL behaves as before.
+  proxyEnabled: ENV.PROXY_ENABLED === "0" ? false : true,
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
   // silently replay the request over this machine's real IP — leaking the
   // address the proxy exists to hide, and burning its bucket. Strict means
@@ -275,11 +284,12 @@ function maskKey(k) {
 }
 
 
-// `http://user:pass@host:8080` -> `http://****:****@host:8080`, credentials
-// only. A proxy URL is a THIRD-PARTY secret exactly like the Zen key, so the
-// dashboard gets it masked and the eye reveals the copy held client-side.
-// Everything that is not the userinfo is kept verbatim, because host and port
-// are what tell two proxies apart in the UI.
+// `http://user:pass@host:8080` -> `http://****:****@host:8080`.
+//
+// No longer applied by sanitize(): the dashboard shows the proxy URL as typed,
+// because it already sits behind adminAuth and the operator rotates an exit by
+// retyping it. Kept for log lines, where a credential in a shared log is a
+// different risk from one in an authenticated response.
 function maskProxyUrl(u) {
   try {
     const p = new URL(String(u))
@@ -287,7 +297,7 @@ function maskProxyUrl(u) {
     p.username = "****"
     p.password = "****"
     // The URL serialiser appends "/" to an origin; the stored value never had
-    // one, and the mask has to compare equal to itself on the save round-trip.
+    // one.
     return String(p).replace(/\/$/, "")
   } catch {
     return String(u)
@@ -303,9 +313,9 @@ function sanitize(cfg) {
   // adminAuth, so whoever can read this response already knows the password.
   // The Zen key stays masked: it is a THIRD-PARTY secret, not one of ours.
   if (out.defaultZenKey) out.defaultZenKey = maskKey(out.defaultZenKey)
-  // Same reasoning for the egress proxy: user:pass there is a credential the
-  // operator bought, and it is not what the dashboard needs to render.
-  if (out.proxyUrl) out.proxyUrl = maskProxyUrl(out.proxyUrl)
+  // proxyUrl is NOT masked either. It is shown as typed so the operator can see
+  // which exit is configured and rotate it by retyping; hiding host and port
+  // only made two proxies look identical. The dashboard is behind adminAuth.
   // The hashes are internal: returning them lets a leaked dashboard response be
   // attacked offline, and nothing in the UI needs them. Ids and names suffice.
   if (Array.isArray(out.apiKeys)) out.apiKeys = out.apiKeys.map(({ hash, ...rest }) => rest)

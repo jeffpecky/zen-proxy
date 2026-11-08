@@ -2388,40 +2388,50 @@ describe("sanitize / maskKey", () => {
     assert.equal(out.defaultZenKey, "••••••••")
   })
 
-  test("sanitize masks proxy credentials and nothing else", () => {
-    // A proxy URL is bought and carries user:pass; host and port are what tell
-    // it apart from another, so only the userinfo is replaced.
-    const out = zp.sanitize({ proxyUrl: "http://bob:s3cret@127.0.0.1:8080" })
-    assert.equal(out.proxyUrl, "http://****:****@127.0.0.1:8080")
-    // No credentials, nothing to hide.
+  test("sanitize returns the proxy URL verbatim", () => {
+    // The dashboard sits behind adminAuth, so whoever reads this response is
+    // already an administrator. Masking the proxy hid the host and port — the
+    // only parts that distinguish one exit from another — and the operator
+    // rotates an exit by retyping it, so there was nothing to protect.
+    const real = "http://bob:s3cret@127.0.0.1:8080"
+    assert.equal(zp.sanitize({ proxyUrl: real }).proxyUrl, real)
     assert.equal(zp.sanitize({ proxyUrl: "socks5://10.0.0.9:1080" }).proxyUrl, "socks5://10.0.0.9:1080")
-    // A URL that fails to parse is passed through rather than dropped: the
-    // operator needs to see what they typed in order to fix it.
+    // maskProxyUrl survives for LOG lines only — a credential in a shared log is
+    // a different risk from one in an authenticated response.
+    assert.equal(zp.maskProxyUrl(real), "http://****:****@127.0.0.1:8080")
     assert.equal(zp.maskProxyUrl("not a url"), "not a url")
   })
 
-  test("a masked proxy round-trip does not overwrite the real credential", async () => {
-    // The dashboard PUTs back the whole config it read, and what it read has
-    // ****:**** in place of the password. Saving that verbatim would replace a
-    // working proxy with a literal "****" password — silent, and only visible
-    // when the next upstream call fails to tunnel.
+  test("the proxy round-trips through a dashboard save unchanged", async () => {
     const real = "http://bob:s3cret@127.0.0.1:8080"
-    zp.saveConfig({ proxyUrl: real })
+    zp.saveConfig({ proxyUrl: real, proxyEnabled: true })
     const readBack = zp.sanitize(zp.config)
-    assert.equal(readBack.proxyUrl, "http://****:****@127.0.0.1:8080", "masked on the way out")
+    assert.equal(readBack.proxyUrl, real, "no mask on the way out")
     const put = (body) =>
       zp.handleApiConfig(
         mockReq({ method: "PUT", url: "/api/config", headers: { "content-type": "application/json" }, _body: JSON.stringify(body) }),
         mockRes(),
       )
     await put(readBack)
-    assert.equal(zp.config.proxyUrl, real, "the stored credential survived an unedited save")
-    // And a genuinely new value is still accepted.
+    assert.equal(zp.config.proxyUrl, real, "unchanged after an unedited save")
     await put({ ...readBack, proxyUrl: "http://alice:new@10.0.0.5:3128" })
     assert.equal(zp.config.proxyUrl, "http://alice:new@10.0.0.5:3128")
-    // Clearing the field is how the proxy is turned off.
+    // Clearing the field is still how the URL itself is removed.
     await put({ ...zp.sanitize(zp.config), proxyUrl: "" })
     assert.equal(zp.config.proxyUrl, "")
+  })
+
+  test("proxyEnabled turns the tunnel off without erasing the URL", () => {
+    // The dashboard switch exists so "off for now" is not "retype it later".
+    const real = "http://bob:s3cret@127.0.0.1:8080"
+    zp.saveConfig({ proxyUrl: real, proxyEnabled: false })
+    assert.equal(zp.configuredProxy(), null, "off means direct")
+    assert.equal(zp.config.proxyUrl, real, "and the URL is still there")
+    zp.saveConfig({ proxyEnabled: true })
+    assert.equal(zp.configuredProxy(), real, "on means through the proxy")
+    // An older config with a URL but no switch keeps working as it did.
+    zp.saveConfig({ proxyEnabled: undefined })
+    assert.equal(zp.configuredProxy(), real, "missing switch is treated as on")
   })
   test("an old proxyUrls list migrates to the single proxyUrl", () => {
     // Losing a configured proxy on upgrade would silently send traffic out of
@@ -2841,16 +2851,20 @@ describe("dashboard XSS hardening (static)", () => {
     assert.match(String(res.state.headers["cache-control"] ?? ""), /no-store/, "the page must not be cached")
   })
 
-  test("every secret field gets the same masked input plus eye toggle", () => {
-    // These are all secrets the operator reads off this page. The client key and
-    // the proxy URL each arrived later than the others and were bare inputs.
+  test("secret fields are masked; the proxy URL is not", () => {
     const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8")
-    for (const id of ["cfgApiKey", "cfgZenKey", "cfgAdminPassword", "cfgProxyUrl"]) {
+    // The three real secrets get a masked input with an eye toggle.
+    for (const id of ["cfgApiKey", "cfgZenKey", "cfgAdminPassword"]) {
       assert.match(html, new RegExp(`<input id="${id}" type="password"`), `${id} is masked`)
       assert.match(html, new RegExp(`class="eye" data-eye="${id}"`), `${id} has an eye toggle`)
     }
-    // The proxy URL is one field with one test button, and the test dials it on
-    // the server — a browser cannot open a CONNECT tunnel.
+    // The proxy URL is plain text: the dashboard is behind the admin login, and
+    // hiding host and port only made two proxies look alike.
+    assert.match(html, /<input id="cfgProxyUrl" type="text"/, "the proxy URL is visible as typed")
+    // Its button is a power switch, not a reveal.
+    assert.match(html, /id="proxyToggle"/, "the proxy has a toggle button")
+    assert.match(html, /proxyOn = !proxyOn/, "and it flips the enabled flag")
+    assert.match(html, /body\.proxyEnabled = proxyOn/, "which is what gets saved")
     assert.match(html, /onclick="testProxy\(\)"/, "the proxy field has a test button")
     assert.doesNotMatch(html, /proxyList|proxyUrls\.push/, "one proxy, not a list")
     // The client key row is labelled plainly "API key", with no parenthetical.
