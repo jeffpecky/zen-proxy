@@ -134,7 +134,11 @@ function anthropicToChatBody(body, model) {
   const payload = {
     model,
     messages: anthropicToChatMessages(body?.system, body?.messages),
-    stream: !!body?.stream,
+    // Always stream upstream. The free tier answers stream:false with 429
+    // FreeUsageLimitError even on a healthy bucket (measured, same session and
+    // second as a 200). Whether the *caller* wanted one decides the reply shape,
+    // not what is sent — collectChatCompletion reassembles the JSON for them.
+    stream: true,
   }
   const mt = Number(body?.max_tokens)
   if (Number.isFinite(mt) && mt > 0) payload.max_tokens = Math.floor(mt)

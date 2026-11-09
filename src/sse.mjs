@@ -6,6 +6,24 @@ import { config } from "./config.mjs"
 import { usageToChat } from "./wire/responses.mjs"
 import { randomBytes } from "node:crypto"
 
+// Upstreams on the free lane disagree on the thinking field: most stream
+// `reasoning_content`, MiMo streams `reasoning` + `reasoning_details[]`
+// (OpenRouter-style fragments). Reading only the canonical field dropped MiMo's
+// thinking silently — no error, just an answer with no reasoning. Aliases are
+// read, never written back into the upstream delta.
+// ponytail: treats `reasoning_details` entries as incremental fragments, which
+// is how MiniMax's reasoning_split streams them. If a lane ever sends the whole
+// cumulative array per delta, dedupe by entry id here.
+function reasoningText(delta) {
+  if (typeof delta?.reasoning_content === "string" && delta.reasoning_content) return delta.reasoning_content
+  if (typeof delta?.reasoning === "string" && delta.reasoning) return delta.reasoning
+  const details = delta?.reasoning_details
+  if (Array.isArray(details)) {
+    return details.map((d) => (typeof d === "string" ? d : d?.text || d?.content || "")).join("")
+  }
+  return ""
+}
+
 // Turns a Response body into an async iterable of raw SSE text blocks, so the
 // Anthropic relay can read chat and Responses streams through one code path.
 async function* sseChunks(upstreamRes) {
@@ -81,8 +99,8 @@ async function collectChatCompletion(upstreamRes) {
     if (!choice) continue
     const delta = choice.delta ?? {}
     if (typeof delta.content === "string" && delta.content) message.content += delta.content
-    if (typeof delta.reasoning_content === "string" && delta.reasoning_content)
-      message.reasoning_content = (message.reasoning_content ?? "") + delta.reasoning_content
+    const think = reasoningText(delta)
+    if (think) message.reasoning_content = (message.reasoning_content ?? "") + think
     for (const tc of delta.tool_calls ?? []) {
       const idx = tc.index ?? 0
       const cur = toolCalls[idx] ?? (toolCalls[idx] = { id: tc.id ?? `call_${idx}`, type: "function", function: { name: "", arguments: "" } })
@@ -572,6 +590,7 @@ function rewriteSSE(block, requested, strip = false, pinState = null) {
 
 export {
   sseChunks,
+  reasoningText,
   collectChatCompletion,
   collectResponses,
   responsesChunksAsChat,

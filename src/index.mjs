@@ -98,13 +98,15 @@ export {
   chatToResponses,
 } from "./wire/responses.mjs"
 export { relayStream, relayAnthropicStream } from "./relay-chat.mjs"
-export { stripUnpinnedCalls, filterPinnedDelta, rewriteSSE } from "./sse.mjs"
+export { stripUnpinnedCalls, filterPinnedDelta, rewriteSSE, reasoningText } from "./sse.mjs"
 export {
   relayResponsesStream,
   relayChatAsResponsesStream,
   relayResponsesPassthrough,
   withStreamUsage,
   responsesRequest,
+  forceAutoToolChoice,
+  injectReasoningEcho,
   normalizeEffort,
   responsesReasoning,
 } from "./relay-responses.mjs"

@@ -1,10 +1,13 @@
 # Zen Claude launcher for Windows - the PowerShell counterpart of bin/claude-zen.
 # One command: starts zen-proxy if it is not running, maps Claude Code's model
 # tiers onto Zen models, and cleans up on exit.
-[CmdletBinding()]
-param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $ClaudeArgs)
+# Arguments are read from $args and never declared as script parameters: with
+# [CmdletBinding()] PowerShell parses them itself, and under 7 `-p` (Claude
+# Code's print flag) is ambiguous against the new common parameter
+# -ProgressAction. Everything after the script path belongs to claude.
 
 $ErrorActionPreference = "Stop"
+$ClaudeArgs = @($args)
 
 # The installer copies this next to zen-proxy, so $PSScriptRoot is the real location.
 $here = $PSScriptRoot
@@ -80,7 +83,11 @@ if (-not (Test-ZenProxy)) {
     # watcher knows Claude Code is still going.
     $runFlag = Join-Path $env:TEMP ("zen-claude-run." + [guid]::NewGuid().ToString() + ".flag")
     Set-Content -Path $runFlag -Value "1"
-    $watcher = Start-ThreadJob -ScriptBlock {
+    # Start-Job, not Start-ThreadJob: ThreadJob ships with PowerShell 7 only, and
+    # Windows PowerShell 5.1 is still what `powershell` resolves to on a stock
+    # Windows box. Under 5.1 Start-ThreadJob throws, which with $ErrorActionPreference
+    # = "Stop" killed the launcher before Claude Code ever started.
+    $watcher = Start-Job -ScriptBlock {
         param($Main, $Port, $Log, $RunFlag)
         $restarts = 0
         while (Test-Path $RunFlag) {

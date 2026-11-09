@@ -2,15 +2,42 @@
 // the passthrough shape.
 import { chatMessagesToInput, chatToolsToResponses, responsesEventToDeltas, usageToChat } from "./wire/responses.mjs"
 import { randomBytes } from "node:crypto"
-import { sseChunks, chatBlockTerminal, appendSse, flushSse, relayWall, clientGone, markStreamFailure, waitDrain } from "./sse.mjs"
+import { sseChunks, chatBlockTerminal, appendSse, flushSse, relayWall, clientGone, markStreamFailure, waitDrain, reasoningText } from "./sse.mjs"
 
 // The proxy always streams upstream even when the caller asked for one JSON
 // reply, so `stream_options` has to be requested here rather than forwarded
 // from a caller who never asked to stream. Without it the gateway sends no
 // usage chunk at all and every collected reply reported zero tokens.
+
+// A space is enough to satisfy the check; anything longer costs tokens on every
+// assistant turn.
+const REASONING_PLACEHOLDER = " "
+
+// The gate's reasoning models reject multi-turn history whose assistant turns
+// carry no reasoning_content ("400 missing_required_parameter"), and the reply
+// pipeline strips the field before the client ever sees it — so the echo can
+// never come from the caller. Inject the placeholder on the way out instead.
+// Applied to the chat lane only: the Responses lane sends `input` items, where
+// 9router echoes reasoning as a separate `reasoning` item and zen drops such
+// items on purpose (a pooled `Bearer public` cannot decrypt replayed
+// encrypted_content). No 400 has been observed there; if one appears, the echo
+// belongs in chatMessagesToInput, not here.
+function injectReasoningEcho(messages) {
+  if (!Array.isArray(messages)) return messages
+  let changed = false
+  const out = messages.map((m) => {
+    if (m?.role !== "assistant") return m
+    if (typeof m.reasoning_content === "string" && m.reasoning_content) return m
+    changed = true
+    return { ...m, reasoning_content: REASONING_PLACEHOLDER }
+  })
+  return changed ? out : messages
+}
+
 function withStreamUsage(body, model = body.model) {
   const opts = body.stream_options && typeof body.stream_options === "object" ? body.stream_options : {}
   const out = { ...body, stream_options: { ...opts, include_usage: true } }
+  out.messages = injectReasoningEcho(out.messages)
   // The chat endpoint validates reasoning_effort against a strict enum and 400s
   // "Invalid option" for anything else — including "auto", which adaptive
   // thinking arrives as, and Claude Code's "ultra". Omit "auto" (that is what
@@ -26,6 +53,16 @@ function withStreamUsage(body, model = body.model) {
 // Build a Responses API request from a chat.completions body.
 
 // Build a Responses API request from a chat.completions body.
+const FORCE_AUTO_TOOL_CHOICE = /^muse-spark-1\.3-contributor-free$/
+
+// Callers that pin a named tool get a reply filtered down to that call. On a
+// model whose pin is demoted to "auto" the provider may legitimately call
+// something else, so that filter must be off for it — otherwise the reply is
+// emptied of every call the caller could have used.
+function forceAutoToolChoice(model) {
+  return FORCE_AUTO_TOOL_CHOICE.test(String(model ?? ""))
+}
+
 function responsesRequest(body, model, isStream) {
   // `store:false` matches the CLI (9router forces it too): a server-stored
   // response belongs to the account that created it, and `Bearer public` is a
@@ -38,7 +75,12 @@ function responsesRequest(body, model, isStream) {
   if (tools) payload.tools = tools
   if (body.tool_choice != null) {
     const tc = body.tool_choice
-    payload.tool_choice = typeof tc === "string" ? tc : { type: "function", name: tc?.function?.name ?? tc?.name }
+    // muse-spark-1.3 accepts only "auto" — a named or "required" pin is a hard
+    // error on it. Same one-model allowlist 9router ships
+    // (registry/opencode.js quirks.forceAutoToolChoiceModels).
+    payload.tool_choice = forceAutoToolChoice(model)
+      ? "auto"
+      : typeof tc === "string" ? tc : { type: "function", name: tc?.function?.name ?? tc?.name }
   }
   // Reasoning-first models (muse-spark, gpt-5/6) burn hundreds of tokens on
   // reasoning before emitting text, so a tiny cap yields an empty completion.
@@ -64,6 +106,10 @@ function responsesRequest(body, model, isStream) {
 // whatever the caller asked" — unknown models are not ours to clamp.
 const THINKING_LEVELS = [
   [/deepseek-v4\.1-flash-free/, ["low", "high", "max"]],
+  // GLM publishes low|high|max only, and thinking cannot be disabled at all
+  // (9router capabilities.js:293 thinkingCanDisable:false). Unlisted levels were
+  // forwarded verbatim and 400'd "Invalid option".
+  [/^glm-/, ["low", "high", "max"]],
   [/mimo.*v2\.6/, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]],
   [/deepseek-v4\./, ["none", "low", "medium", "high", "xhigh", "max"]],
   [/gpt-5|gpt-6|muse-spark|grok-/, ["none", "minimal", "low", "medium", "high", "xhigh", "max"]],
@@ -73,6 +119,20 @@ function thinkingLevelsFor(model) {
   const id = String(model ?? "")
   for (const [re, levels] of THINKING_LEVELS) if (re.test(id)) return levels
   return null
+}
+
+
+// z.ai collapses effort onto three buckets rather than an enum with gaps:
+// low|minimal → low, high|medium → high, everything else → max. The generic
+// "nearest lower tier" clamp would turn medium into low, which is a silently
+// weaker answer than the caller asked for.
+// GLM cannot turn thinking off, so "none" becomes the cheapest level it serves
+// instead of the default "max" (9router's table silently promotes it — the
+// caller asked for less, not twice the burn).
+function zaiEffort(effort) {
+  if (effort === "none" || effort === "low" || effort === "minimal") return "low"
+  if (effort === "high" || effort === "medium") return "high"
+  return "max"
 }
 
 
@@ -89,6 +149,7 @@ function normalizeEffort(effort, model) {
   const levels = thinkingLevelsFor(model)
   if (!levels) return e
   if (levels.includes(e)) return e
+  if (/^glm-/.test(String(model ?? ""))) return zaiEffort(e)
   if (e === "ultra" || e === "max") {
     if (levels.includes("max")) return "max"
     if (levels.includes("xhigh")) return "xhigh"
@@ -340,8 +401,9 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
         if (!choice) continue
         if (choice.finish_reason) st.reason = choice.finish_reason
         const delta = choice.delta ?? {}
-        if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-          evt("response.reasoning_text.delta", { delta: delta.reasoning_content })
+        const think = reasoningText(delta)
+        if (think) {
+          evt("response.reasoning_text.delta", { delta: think })
         }
         if (typeof delta.content === "string" && delta.content) {
           if (!st.message) {
@@ -593,6 +655,8 @@ function relayResponsesPassthrough(req, res, upstreamRes, requested, strip = fal
 export {
   withStreamUsage,
   responsesRequest,
+  forceAutoToolChoice,
+  injectReasoningEcho,
   THINKING_LEVELS,
   thinkingLevelsFor,
   normalizeEffort,

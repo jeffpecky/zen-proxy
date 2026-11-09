@@ -3234,6 +3234,16 @@ describe("Anthropic Messages API layer", () => {
     assert.match(sys, /CALLER PROMPT MARKER/)
   })
 
+  test("upstream is always streamed, whatever the caller asked for", () => {
+    // The free tier 429s stream:false even on a healthy bucket (measured, same
+    // session and second as a 200). The caller's own `stream` decides the reply
+    // shape downstream, never the wire.
+    const msgs = [{ role: "user", content: "hi" }]
+    assert.equal(zp.anthropicToChatBody({ messages: msgs, stream: false }, "m").stream, true)
+    assert.equal(zp.anthropicToChatBody({ messages: msgs, stream: true }, "m").stream, true)
+    assert.equal(zp.anthropicToChatBody({ messages: msgs }, "m").stream, true)
+  })
+
   test("tool_use and tool_result become chat tool_calls and role:tool", () => {
     const out = zp.anthropicToChatBody(
       {
@@ -6439,6 +6449,103 @@ describe("reasoning effort matches what the gateway serves (9router parity)", ()
     assert.equal("reasoning_effort" in zp.withStreamUsage({ model: "mimo-v2.6-flash-free", reasoning_effort: "auto" }), false)
     assert.equal(zp.withStreamUsage({ model: "mimo-v2.6-flash-free", reasoning_effort: "ultra" }).reasoning_effort, "max")
     assert.equal(zp.withStreamUsage({ model: "deepseek-v4.1-flash-free", reasoning_effort: "low" }).reasoning_effort, "low")
+  })
+
+  test("GLM collapses onto the three buckets it actually serves", () => {
+    // z.ai takes low|high|max and nothing else; "medium" forwarded verbatim was
+    // a 400 "Invalid option". Its own bucket table is used, not the generic
+    // nearest-lower clamp (which would turn medium into low).
+    const glm = { model: "glm-5.3-flash-free" }
+    assert.equal(zp.normalizeEffort("medium", glm.model), "high")
+    assert.equal(zp.normalizeEffort("minimal", glm.model), "low")
+    assert.equal(zp.normalizeEffort("xhigh", glm.model), "max")
+    // Thinking cannot be disabled on GLM, so "none" is the cheapest level, not
+    // the most expensive one.
+    assert.equal(zp.normalizeEffort("none", glm.model), "low")
+    assert.equal(zp.withStreamUsage({ ...glm, reasoning_effort: "medium" }).reasoning_effort, "high")
+    assert.equal(zp.responsesReasoning({ ...glm, reasoning_effort: "xhigh" }).effort, "max")
+  })
+})
+
+describe("upstream vendor reasoning aliases are read, not just reasoning_content", () => {
+  test("reasoningText covers reasoning_content, reasoning, and reasoning_details[]", () => {
+    assert.equal(zp.reasoningText({ reasoning_content: "a" }), "a")
+    assert.equal(zp.reasoningText({ reasoning: "b" }), "b")
+    assert.equal(zp.reasoningText({ reasoning_details: [{ text: "c" }, { content: "d" }, "e"] }), "cde")
+    assert.equal(zp.reasoningText({ reasoning_content: "a", reasoning: "b" }), "a", "canonical wins")
+    assert.equal(zp.reasoningText({ content: "x" }), "")
+    assert.equal(zp.reasoningText(null), "")
+  })
+
+  test("a MiMo-shaped stream keeps its thinking on the Anthropic relay", async () => {
+    // MiMo streams `reasoning` + `reasoning_details[]` rather than
+    // reasoning_content; before the alias read, its thinking vanished silently.
+    const chunks = (async function* () {
+      yield `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "think" } }] })}\n\n`
+      yield `data: ${JSON.stringify({ choices: [{ delta: { reasoning_details: [{ text: "ing" }] } }] })}\n\n`
+      yield `data: ${JSON.stringify({ choices: [{ delta: { content: "hi" }, finish_reason: "stop" }] })}\n\n`
+      yield "data: [DONE]\n\n"
+    })()
+    const res = mockRes()
+    await zp.relayAnthropicStream(mockReq(), res, chunks, "mimo-v2.6-flash-free", "mimo-v2.6-flash-free")
+    await res.done
+    assert.ok(res.body.includes('"thinking":"think"'), res.body)
+    assert.ok(res.body.includes('"thinking":"ing"'), res.body)
+    assert.ok(res.body.includes('"text":"hi"'), res.body)
+  })
+})
+
+describe("multi-turn reasoning history survives the gate (9router parity)", () => {
+  const turns = [
+    { role: "user", content: "list files" },
+    { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "c1", content: "a.txt" },
+  ]
+
+  test("an assistant turn without reasoning_content gets a placeholder echo", () => {
+    // The reply pipeline strips reasoning before the client sees it, so the echo
+    // can never come from the caller; upstream 400s missing_required_parameter
+    // without it.
+    const out = zp.injectReasoningEcho(turns)
+    assert.equal(out[1].reasoning_content, " ")
+    assert.equal(out[0].reasoning_content, undefined)
+    assert.equal(out[2].reasoning_content, undefined)
+  })
+
+  test("an assistant turn that already carries reasoning_content is left alone", () => {
+    const withThink = [{ role: "assistant", content: "x", reasoning_content: "real" }]
+    const out = zp.injectReasoningEcho(withThink)
+    assert.equal(out[0].reasoning_content, "real")
+    assert.equal(out, withThink, "no copy when nothing changes")
+  })
+
+  test("the chat lane applies it; the responses lane does not need it", () => {
+    const out = zp.withStreamUsage({ model: "deepseek-v4.1-flash-free", messages: turns })
+    assert.equal(out.messages[1].reasoning_content, " ")
+    const noMsgs = zp.withStreamUsage({ model: "deepseek-v4.1-flash-free" })
+    assert.equal(noMsgs.messages, undefined)
+  })
+})
+
+describe("muse-spark-1.3 takes only tool_choice auto (9router parity)", () => {
+  const body = (tc) => ({ model: "muse-spark-1.3-contributor-free", messages: [{ role: "user", content: "hi" }], tool_choice: tc, tools: [{ type: "function", function: { name: "read", parameters: {} } }] })
+
+  test("a named pin is demoted to auto", () => {
+    assert.equal(zp.responsesRequest(body({ type: "function", function: { name: "read" } }), "muse-spark-1.3-contributor-free", true).tool_choice, "auto")
+    assert.equal(zp.responsesRequest(body("required"), "muse-spark-1.3-contributor-free", true).tool_choice, "auto")
+  })
+
+  test("other models keep the pin untouched", () => {
+    const pinned = { type: "function", name: "read" }
+    assert.deepEqual(zp.responsesRequest(body({ type: "function", function: { name: "read" } }), "muse-spark-1.2-contributor-free", true).tool_choice, pinned)
+  })
+
+  test("the reply-side pin filter is off for it too", () => {
+    // Demoting upstream while still filtering the reply down to the named call
+    // would empty a legitimate turn: the provider may now call anything.
+    assert.equal(zp.forceAutoToolChoice("muse-spark-1.3-contributor-free"), true)
+    assert.equal(zp.forceAutoToolChoice("muse-spark-1.2-contributor-free"), false)
+    assert.equal(zp.forceAutoToolChoice("gpt-5.5"), false)
   })
 })
 

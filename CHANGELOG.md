@@ -6,6 +6,42 @@ for [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Multi-turn reasoning history no longer 400s** (`missing_required_parameter`).
+  The gate's reasoning models require `reasoning_content` on every assistant
+  turn in the history, and the reply pipeline strips it before the client sees
+  it — so the echo can never come from the caller. The chat lane now injects a
+  one-character placeholder on assistant turns that carry none, on the way out.
+- **GLM effort is clamped to the three values z.ai serves.** `glm-5.3-flash-free`
+  takes `low|high|max` only, and thinking cannot be disabled at all; forwarding
+  `medium`/`minimal`/`xhigh` got `400 Invalid option`. The bucket table is
+  z.ai's own (`medium`→`high`, not the generic nearest-lower clamp that would
+  silently weaken the answer), and `none` maps to the cheapest level rather than
+  the most expensive one.
+- **Vendor reasoning aliases are read.** MiMo streams thinking as `reasoning` +
+  `reasoning_details[]` rather than `reasoning_content`; reading only the
+  canonical field dropped its thinking with no error. The Anthropic and
+  Responses relays now use one reader that covers all three shapes.
+- **`muse-spark-1.3-contributor-free` gets `tool_choice:"auto"`.** That id
+  accepts nothing else, so a caller's named or `required` pin was a hard error.
+- **`stream:true` is now enforced inside the body builder** rather than only at
+  the two call sites that remembered to override it. The free tier answers
+  `stream:false` with `429 FreeUsageLimitError` even on a healthy bucket
+  (measured: 200/429/200 on identical bodies one second apart), and
+  `anthropicToChatBody()` still echoed the caller's value. Its only consumer
+  overrode it, so nothing was broken — this closes the trap before the next
+  caller falls in.
+- **The Windows launcher starts on Windows PowerShell 5.1 again.** `Start-ThreadJob`
+  ships with PowerShell 7 only, and `powershell` still resolves to 5.1 on a stock
+  box; with `$ErrorActionPreference = "Stop"` the call threw and killed the
+  launcher before Claude Code started, leaving the proxy it had spawned running.
+  It is `Start-Job` now. Separately, the script declared `param(...)` under
+  `[CmdletBinding()]`, which under PowerShell 7 makes `-p` (Claude Code's print
+  flag) ambiguous against the new `-ProgressAction`; arguments are read from
+  `$args` instead, so every flag reaches `claude` untouched. `claude-zen.cmd`
+  prefers `pwsh` when it is installed.
+
 ### Changed
 
 - **Egress proxy is a real field in Settings, with a Test button.** It used to

@@ -13,7 +13,7 @@ import { recordObserved, recordReq } from "../stats.mjs"
 import { collectChatCompletion, collectResponses, headersWall, responsesChunksAsChat, sseChunks } from "../sse.mjs"
 import { relayAnthropicStream, relayStream } from "../relay-chat.mjs"
 import { stripToolCalls, stripUnpinnedCalls } from "../sse.mjs"
-import { relayChatAsResponsesStream, relayResponsesPassthrough, relayResponsesStream, responsesRequest, withStreamUsage } from "../relay-responses.mjs"
+import { forceAutoToolChoice, relayChatAsResponsesStream, relayResponsesPassthrough, relayResponsesStream, responsesRequest, withStreamUsage } from "../relay-responses.mjs"
 import { upstreamFetch } from "../tls.mjs"
 import { anthropicError, anthropicToChatBody, chatToAnthropic } from "../wire/anthropic.mjs"
 import { chatToResponses, filterResponsesOutput, responsesInputItemArray, responsesInputToChatBody, responsesToChat, sanitizeResponsesItems } from "../wire/responses.mjs"
@@ -77,8 +77,13 @@ async function handleMessages(req, res) {
   // injected `read` included) are tools the caller cannot meaningfully run.
   // The relay layers keep the pinned call and drop the rest.
   const keepable = bridged ? null : keepableFor(body?.tools, true)
-  const pin = bridged ? null : pinnedToolName(body.tool_choice)
+  const pinned = bridged ? null : pinnedToolName(body.tool_choice)
+  let pin = pinned
   for (const model of candidates) {
+    // A model whose tool_choice is demoted upstream will not honour the pin, so
+    // the reply filter that keeps only the pinned call must be off for it —
+    // otherwise a legitimate call is stripped and the caller sees an empty turn.
+    pin = forceAutoToolChoice(model) ? null : pinned
     const chosen = model === candidates[0]
     used = model
     const format = modelFormat(model)
@@ -328,7 +333,8 @@ async function handleChat(req, res, responsesRoute = false) {
   const requestBody = bridge.length ? { ...chatBody, tools: mergedTools } : chatBody
   // Same as before: the pin is the caller's own request; only a callerless
   // bridged request changes `tool_choice` (see the loop below).
-  const pin = pinnedToolName(chatBody.tool_choice)
+  const pinned = pinnedToolName(chatBody.tool_choice)
+  let pin = pinned
   // `bridged` now means "callerless": the manifest rides on every request, so
   // only a caller without its own tools has the reply stripped of manifest-tool
   // calls (the caller cannot run any of them — the answer must be text). A
@@ -337,6 +343,10 @@ async function handleChat(req, res, responsesRoute = false) {
   const bridged = bridge.length > 0 && !callerTools.length
   const keepable = bridged ? null : keepableFor(callerTools, false)
   for (const model of candidates) {
+    // A model whose tool_choice is demoted upstream will not honour the pin, so
+    // the reply filter that keeps only the pinned call must be off for it —
+    // otherwise a legitimate call is stripped and the caller sees an empty turn.
+    pin = forceAutoToolChoice(model) ? null : pinned
     const chosen = model === candidates[0]
     used = model
     const format = modelFormat(model)

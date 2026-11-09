@@ -3,7 +3,7 @@ import { remapAgentTool } from "./catalogs.mjs"
 import { json } from "./net.mjs"
 import { STOP_REASON } from "./wire/anthropic.mjs"
 import { randomBytes } from "node:crypto"
-import { chatBlockTerminal, chatBlockError, appendSse, flushSse, relayWall, clientGone, markStreamFailure, waitDrain, pinStreamState, rewriteSSE } from "./sse.mjs"
+import { chatBlockTerminal, chatBlockError, appendSse, flushSse, relayWall, clientGone, markStreamFailure, waitDrain, pinStreamState, rewriteSSE, reasoningText } from "./sse.mjs"
 
 function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = false, pin = null, keepable = null) {
   res.writeHead(200, {
@@ -107,12 +107,13 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
               }
               emit("content_block_delta", { index: st.textIndex, delta: { type: "text_delta", text: delta.content } })
             }
-            if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
+            const think = reasoningText(delta)
+            if (think) {
               if (!st.textOpen && !st.thinkOpen) {
                 st.thinkIndex = openBlock({ type: "thinking", thinking: "", signature: "" })
                 st.thinkOpen = true
               }
-              emit("content_block_delta", { index: st.thinkIndex, delta: { type: "thinking_delta", thinking: delta.reasoning_content } })
+              emit("content_block_delta", { index: st.thinkIndex, delta: { type: "thinking_delta", thinking: think } })
             }
             for (const tc of strip ? [] : delta.tool_calls ?? []) {
               closeThink()
