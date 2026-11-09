@@ -226,6 +226,20 @@ async function handleMessages(req, res) {
         continue
       }
       recordObserved(model, false)
+      // A 429 is NOT a reason to answer with a different model — same rule as
+      // the chat loop. The caller chose this model; a drained bucket is an
+      // egress condition the relay fixes by restarting the lane, so surface the
+      // real 429 instead of silently substituting another model.
+      if (upstreamRes.status === 429) {
+        if (retryAfterMs > 0) await new Promise((r) => setTimeout(r, retryAfterMs))
+        recordReq(req, requested, Date.now() - start, 429)
+        const e = anthropicError(429, lastErr)
+        res.writeHead(e.status, {
+          "content-type": "application/json",
+          ...(upstreamRes.headers.get("retry-after") ? { "retry-after": upstreamRes.headers.get("retry-after") } : {}),
+        })
+        return res.end(JSON.stringify(e.body))
+      }
       if (retryableUpstream(upstreamRes.status, lastErr)) {
         if (retryAfterMs > 0) await new Promise((r) => setTimeout(r, retryAfterMs))
         break
@@ -549,6 +563,20 @@ async function handleChat(req, res, responsesRoute = false) {
       // temporarily "unavailable", a geo-blocked free model, or a stale model
       // id) so one dead model doesn't brick the whole request.
       recordObserved(model, false)
+      // A 429 is NOT a reason to answer with a different model. The caller chose
+      // this one, and a drained bucket is an egress condition the relay fixes by
+      // restarting the lane — swapping in another model would also move the
+      // caller onto a different quota surface without telling them. Return the
+      // real 429 so the caller (and 9router, and the relay) sees what happened.
+      if (upstreamRes.status === 429) {
+        if (retryAfterMs > 0) await new Promise((r) => setTimeout(r, retryAfterMs))
+        recordReq(req, requested, Date.now() - start, 429)
+        res.writeHead(429, {
+          "content-type": "application/json",
+          ...(upstreamRes.headers.get("retry-after") ? { "retry-after": upstreamRes.headers.get("retry-after") } : {}),
+        })
+        return res.end(JSON.stringify(lastErr ?? { error: { type: "rate_limit_error", message: "429" } }))
+      }
       if (retryableUpstream(upstreamRes.status, lastErr)) {
         if (retryAfterMs > 0) await new Promise((r) => setTimeout(r, retryAfterMs))
         break

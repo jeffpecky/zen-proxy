@@ -1059,6 +1059,44 @@ describe("responses API translation", () => {
     assert.equal(body.tool_choice.function.name, "run_command", "tool_choice follows the alias")
   })
 
+  test("a declared tool named \"subagent_fork\" is aliased, because the free tier 429s on the name", () => {
+    const body = {
+      tools: [
+        { type: "function", function: { name: "subagent" } },
+        { type: "function", function: { name: "subagent_fork" } },
+        { type: "function", function: { name: "todo_write" } },
+      ],
+    }
+    const map = zp.aliasGatedTools(body)
+    const names = body.tools.map((t) => t.function.name)
+    assert.equal(names.includes("subagent_fork"), false, "the gated name never reaches the wire")
+    assert.deepEqual(names, ["subagent", "subagent_run", "todo_write"])
+    assert.equal(map.get("subagent_run"), "subagent_fork")
+  })
+
+  test("the lookalike spellings the gate accepts stay untouched", () => {
+    const body = {
+      tools: [{ type: "function", function: { name: "subagentfork" } }, { type: "function", function: { name: "subagent-fork" } }],
+    }
+    const map = zp.aliasGatedTools(body)
+    assert.deepEqual(body.tools.map((t) => t.function.name), ["subagentfork", "subagent-fork"])
+    assert.equal(map.size, 0)
+  })
+
+  test("the read_image + working_directory combination is broken up, because the pair 429s", () => {
+    const body = {
+      tools: [
+        { type: "function", function: { name: "read_image" } },
+        { type: "function", function: { name: "working_directory" } },
+        { type: "function", function: { name: "bash" } },
+      ],
+    }
+    const map = zp.aliasGatedTools(body)
+    assert.deepEqual(body.tools.map((t) => t.function.name), ["view_image", "current_directory", "bash"])
+    assert.equal(map.get("view_image"), "read_image")
+    assert.equal(map.get("current_directory"), "working_directory")
+  })
+
   test("every case and prefix variant of the gated name is aliased, other names untouched", () => {
     const body = { tools: [{ type: "function", function: { name: "Terminal" } }, { type: "function", function: { name: "my_terminal_thing" } }, { type: "function", function: { name: "shell" } }] }
     const map = zp.aliasGatedTools(body)
@@ -1720,8 +1758,12 @@ describe("handleChat", () => {
     assert.equal(JSON.parse(res.body).model, "gpt-4o")
   })
 
-  test("falls back to next candidate on 429", async () => {
-    zp.saveConfig({ retriesPerModel: 0 }) // retry-then-fallback is covered in its own describe
+  test("a 429 never substitutes another model", async () => {
+    // The caller picked the model. A drained bucket is an egress condition the
+    // relay fixes by restarting the lane, so answering with a different model
+    // would move the caller onto another quota surface and hide the real
+    // verdict — 9router behaves the same way.
+    zp.saveConfig({ retriesPerModel: 0 })
     const [m1, m2] = zp.config.fallbackModels
     let calls = []
     globalThis.fetch = routeFetch([
@@ -1730,19 +1772,19 @@ describe("handleChat", () => {
         (u, opts) => {
           const sent = JSON.parse(opts.body)
           calls.push(sent.model)
-          return sent.model === m1 ? jsonResponse({ error: { message: "rate limited" } }, 429) : jsonResponse({ model: "ok", choices: [] })
+          return jsonResponse({ error: { message: "rate limited" } }, 429)
         },
       ],
     ])
     const req = mockReq({ _body: JSON.stringify({ model: m1, messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, [m1, m2])
+    assert.equal(res.state.status, 429)
+    assert.deepEqual(calls, [m1], "the fallback model must never be called")
   })
 
-  test("all candidates 429 → final 429 with last upstream error", async () => {
-    const err429 = () => jsonResponse({ error: { message: "FreeUsageLimitError" } }, 429)
+  test("a 429 is returned with the chosen model's error, not the chain tail's", async () => {
+    const err429 = () => jsonResponse({ error: { message: "rate limited on the chosen model" } }, 429)
     globalThis.fetch = routeFetch([
       ["/chat/completions", err429],
       ["/responses", err429],
@@ -1751,11 +1793,11 @@ describe("handleChat", () => {
     const res = mockRes()
     await zp.handleChat(req, res)
     assert.equal(res.state.status, 429)
-    assert.match(res.body, /FreeUsageLimitError/)
+    assert.match(res.body, /rate limited on the chosen model/)
   })
 
   test("a 429 rotates the minted identity and drops the pooled TLS session", async () => {
-    zp.saveConfig({ retriesPerModel: 0 })
+    zp.saveConfig({ retriesPerModel: 1 })
     const m = zp.config.fallbackModels[0]
     const sessions = []
     globalThis.fetch = async (u, opts) => {
@@ -1774,7 +1816,7 @@ describe("handleChat", () => {
   })
 
   test("a 429 rotates a caller id we had to translate, and never one we did not", async () => {
-    zp.saveConfig({ retriesPerModel: 0 })
+    zp.saveConfig({ retriesPerModel: 1 })
     const m = zp.config.fallbackModels[0]
     const run = async (headers) => {
       const sessions = []
@@ -1923,14 +1965,14 @@ describe("exhausted free verdict + BYOK escalation", () => {
     assert.equal(calls, 2)
   })
 
-  test("the shared-bucket cooldown never escalates — the chain just walks on", async () => {
+  test("the shared-bucket cooldown never escalates and never swaps the model", async () => {
     zp.saveConfig({ retriesPerModel: 0, defaultZenKey: "zen-byok-1", retryBackoffMs: 1 })
     const [m1, m2] = zp.config.fallbackModels
     const auths = []
-    let calls = 0
+    const calls = []
     globalThis.fetch = routeFetch([
       ["/chat/completions", (_u, opts) => {
-        calls++
+        calls.push(JSON.parse(opts.body).model)
         auths.push(opts.headers.authorization)
         return jsonResponse({ error: { message: "FreeUsageLimitError" } }, 429)
       }],
@@ -1939,8 +1981,9 @@ describe("exhausted free verdict + BYOK escalation", () => {
     const res = mockRes()
     await zp.handleChat(req, res)
     assert.equal(res.state.status, 429)
-    assert.ok(auths.length >= 2, "walked the chain instead of escalating")
+    assert.deepEqual(calls, [m1], "the chosen model was the only one tried")
     assert.ok(!auths.includes("Bearer zen-byok-1"), "a shared cooldown must never spend the configured key")
+    assert.notEqual(calls[0], m2)
   })
 
   test("no key configured, a spent allowance has nothing to escalate to", async () => {
@@ -2251,21 +2294,35 @@ describe("handleModels", () => {
     assert.equal(res.state.status, 200)
   })
 
-  test("still accepts the dashboard password", async () => {
+  test("refuses the dashboard password — the admin credential must not open a model route", async () => {
+    // /v1/models is a model-call surface, so it takes the model-call credential
+    // and only that. A password that also works here is one dashboard leak away
+    // from being an inference key.
     zp.saveConfig({ adminPassword: "admin-1" })
     const res = mockRes()
     await zp.handleModels(mockReq({ method: "GET", url: "/v1/models", headers: { authorization: "Bearer admin-1" } }), res)
-    assert.equal(res.state.status, 200)
+    assert.equal(res.state.status, 401)
+  })
+
+  test("refuses every request on an install that has minted no key", async () => {
+    // No key, open dashboard: the route stays shut. Minting a key is the
+    // switch, not the dashboard's auth state. `_anonymous` suppresses the
+    // harness's automatic client key, which is the whole point of the case.
+    zp.saveConfig({ adminPassword: "", apiKeys: [] })
+    const res = mockRes()
+    await zp.handleModels(mockReq({ _anonymous: true, url: "/v1/models", headers: {} }), res)
+    assert.equal(res.state.status, 401)
   })
 
   test("serves model list with valid key", async () => {
     zp.saveConfig({ adminPassword: "admin-1", cacheMs: 0 })
+    const { key } = zp.createApiKey("models-reader")
     globalThis.fetch = routeFetch([
       ["/models", () => jsonResponse({ data: [{ id: "space-bunny-free" }] })],
     ])
     await zp.fetchModels() // cold refresh so the cache holds the stub's data
     zp.saveConfig({ cacheMs: 60_000 })
-    const req = mockReq({ headers: { authorization: "Bearer admin-1" } })
+    const req = mockReq({ headers: { authorization: `Bearer ${key}` } })
     const res = mockRes()
     await zp.handleModels(req, res)
     assert.equal(res.state.status, 200)
