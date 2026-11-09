@@ -9,7 +9,7 @@
 // The report names THIS client, never a lane: the relay owns pool state and
 // resolves which egress serves this process. A client that could name a lane
 // could park one.
-import { config } from "./config.mjs"
+import { config, effectiveClientId } from "./config.mjs"
 import { log } from "./log.mjs"
 
 // One line per process per failure kind: a relay that is down would otherwise
@@ -43,11 +43,11 @@ function relayEndpoint() {
 export function reportRelay({ status, model, retryAfter = null } = {}) {
   const endpoint = relayEndpoint()
   if (!endpoint) return
-  const clientId = config.clientId
+  const clientId = effectiveClientId()
   if (!clientId) {
     if (!failureLogged) {
       failureLogged = true
-      log("relay signal: RELAY_SIGNAL_TOKEN is set but ZEN_PROXY_CLIENT_ID is empty — 429s cannot be reported")
+      log("relay signal: RELAY_SIGNAL_TOKEN is set but no client id — set ZEN_PROXY_CLIENT_ID or carry c-<id> as PROXY_URL's userinfo; 429s cannot be reported")
     }
     return
   }
@@ -88,10 +88,11 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
 // one piece, and anything logged mid-build would splice into the middle.
 export function relayWiringIssue() {
   if (!config.relaySignalToken) return null
-  if (!config.clientId) {
-    return "RELAY_SIGNAL_TOKEN is set but ZEN_PROXY_CLIENT_ID is empty — set it to the c-<id> in PROXY_URL"
+  const clientId = effectiveClientId()
+  if (!clientId) {
+    return "RELAY_SIGNAL_TOKEN is set but there is no client id — set ZEN_PROXY_CLIENT_ID or carry c-<id> as PROXY_URL's userinfo"
   }
-  if (!/^c-[A-Za-z0-9_-]{1,64}$/.test(config.clientId)) {
+  if (!/^c-[A-Za-z0-9_-]{1,64}$/.test(clientId)) {
     return "ZEN_PROXY_CLIENT_ID must look like c-<id> (letters, digits, _ or -)"
   }
   if (!config.proxyEnabled) {
@@ -107,8 +108,8 @@ export function relayWiringIssue() {
     // A malformed proxyUrl is reported by the transport itself.
     return null
   }
-  if (user !== config.clientId) {
-    return `PROXY_URL must carry ${config.clientId} as its userinfo (got ${user || "none"}) — `
+  if (user !== clientId) {
+    return `PROXY_URL must carry ${clientId} as its userinfo (got ${user || "none"}) — `
       + "the relay identifies this client by it, so reports would be dropped"
   }
   return null

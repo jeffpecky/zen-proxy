@@ -212,7 +212,7 @@ The saved value is shown masked (`http://****:****@host:8080`); press the eye to
 
 One proxy, not a pool. A proxy is one exit IP, so a 429 retry through it lands in the same bucket however many sockets are opened — the way out of a drained bucket is a different exit, which means changing the field.
 
-Unless that proxy is a relay pool that rotates on report. Set `RELAY_SIGNAL_TOKEN` and `ZEN_PROXY_CLIENT_ID=c-<id>` (the same id carried as the `c-<id>:<pass>` proxy userinfo) and every 429 is POSTed to the relay's `/__signal` control path. The relay owns the lanes, maps this client to the one it served, cools it, and its next tunnel rotates; the report also reaches the relay's rotation controller, which restarts that egress container onto a fresh IP. Nothing about the pool is configured on this side. All three values must agree — the boot banner prints one line when they do not, because a mismatch means 429s silently never reach the pool.
+Unless that proxy is a relay pool that rotates on report. Set `RELAY_SIGNAL_TOKEN` and put a `c-<id>` in the proxy URL's userinfo (`PROXY_URL=http://c-<id>:<pass>@<relay-host>:<port>`) and every 429 is POSTed to the relay's `/__signal` control path. The client id is read from that userinfo, so `ZEN_PROXY_CLIENT_ID` is only needed to override it. The relay owns the lanes, maps this client to the one it served, cools it, and its next tunnel rotates; the report also reaches the relay's rotation controller, which restarts that egress container onto a fresh IP. Nothing about the pool is configured on this side. The token and URL must agree — the boot banner prints one line when they do not, because a mismatch means 429s silently never reach the pool.
 </details>
 
 <details>

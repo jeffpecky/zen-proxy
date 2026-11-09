@@ -108,9 +108,11 @@ const DEFAULT_CONFIG = {
   // CONNECT pipe, so it can never read the 429 that happens inside the tunnel;
   // this report is the only way a real throttle reaches the pool. Empty = off.
   //
-  // clientId must be the userinfo half of proxyUrl (`c-<id>`), because that is
-  // how the relay maps this process to the lane it served. Boot checks the two
-  // agree, so a mismatch is one loud line instead of silent per-request loss.
+  // The client id is the userinfo half of proxyUrl (`c-<id>`): that is how the
+  // relay maps this process to the lane it served. Leaving it empty is the
+  // normal case — effectiveClientId() reads it off proxyUrl, so there is no
+  // second value to keep in sync. Setting it explicitly wins and a disagreement
+  // is one loud boot line instead of silent per-request loss.
   relaySignalToken: ENV.RELAY_SIGNAL_TOKEN ?? "",
   clientId: ENV.ZEN_PROXY_CLIENT_ID ?? "",
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
@@ -238,6 +240,26 @@ function loadConfig() {
 }
 
 
+// The client-id shape the relay accepts as `c-<id>` userinfo.
+const CLIENT_ID_SHAPE = /^c-[A-Za-z0-9_-]{1,64}$/
+
+// A client id is not operator configuration: the relay identifies this process
+// by the proxy URL's userinfo, so when ZEN_PROXY_CLIENT_ID is absent that URL is
+// already the answer. An explicit id still wins (relayWiringIssue() reports a
+// disagreement loudly). Derived on every read, never stored: a persisted copy
+// would go stale the moment the proxy URL is retyped in the dashboard, and a
+// stale id means every 429 report is silently dropped.
+function effectiveClientId(cfg = config) {
+  if (cfg.clientId) return cfg.clientId
+  try {
+    const user = new URL(String(cfg.proxyUrl)).username
+    return CLIENT_ID_SHAPE.test(user) ? user : ""
+  } catch {
+    return ""
+  }
+}
+
+
 let config = loadConfig()
 
 let uiHtml = ""
@@ -358,6 +380,7 @@ export {
   saveConfig,
   maskKey,
   maskProxyUrl,
+  effectiveClientId,
   sanitize,
   reloadConfig,
 }

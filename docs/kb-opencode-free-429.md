@@ -225,7 +225,8 @@ When `RELAY_SIGNAL_TOKEN` is set the 429 is *also* reported out of band
 (`src/relay.mjs` → `POST /__signal` on the proxy's own host and port, bearer
 token, body `{clientId, status, model, retryAfter}`). That is not a third
 rotation step in this process — the relay is a different exit entirely. It owns
-the lanes, maps `ZEN_PROXY_CLIENT_ID` to the lane it served, cools it so the
+the lanes, maps the client id (`PROXY_URL`'s `c-<id>` userinfo) to the lane it
+served, cools it so the
 next tunnel rotates, and hands the report to its rotation controller, which
 restarts that egress container onto a fresh IP. A relay pool is the case where
 "a different exit" is not an operator action.

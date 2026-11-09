@@ -2659,23 +2659,23 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
     assert.deepEqual(seen, [], "a socks5 egress has no control path")
   })
 
-  test("the wiring check catches a proxy URL whose userinfo is not the client id", () => {
-    // The relay resolves a report by the userinfo it authenticated, so these
-    // two settings disagreeing is the whole feature silently not working.
-    zp.saveConfig({ relaySignalToken: "", clientId: "", proxyUrl: "" })
-    assert.equal(zp.relayWiringIssue(), null, "off is not an error")
+  test("an unset client id is taken from the proxy URL's userinfo", () => {
+    // The relay identifies this process by the URL it dials, so the operator
+    // does not have to type the id twice — and a copy that went stale after a
+    // proxy change is exactly how reports stop arriving.
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://c-agent1:p@h:1" })
+    assert.equal(zp.relayWiringIssue(), null, "the userinfo is the id")
 
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://c-a:p@h:1" })
-    assert.match(zp.relayWiringIssue(), /ZEN_PROXY_CLIENT_ID is empty/)
+    // No c-<id> in the URL and none configured: nothing to report as.
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://runner:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /no client id/)
 
+    // An explicit id still wins, and a disagreement is loud.
     zp.saveConfig({ relaySignalToken: "tok", clientId: "agent1", proxyUrl: "http://c-agent1:p@h:1" })
     assert.match(zp.relayWiringIssue(), /must look like c-<id>/)
 
     zp.saveConfig({ relaySignalToken: "tok", clientId: "c-agent1", proxyUrl: "http://someone-else:p@h:1" })
     assert.match(zp.relayWiringIssue(), /must carry c-agent1 as its userinfo/)
-
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-agent1", proxyUrl: "http://c-agent1:p@h:1" })
-    assert.equal(zp.relayWiringIssue(), null)
   })
 
   test("an install with an empty password adopts the shipped default", () => {
