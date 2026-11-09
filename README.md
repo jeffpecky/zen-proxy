@@ -232,7 +232,7 @@ Unless that proxy is a relay pool that rotates on report. Set `RELAY_SIGNAL_TOKE
 | `POST` | `/v1/responses` | OpenAI Responses API |
 | `POST` | `/v1/messages` | Anthropic Messages API |
 | `POST` | `/v1/messages/count_tokens` | Anthropic token estimate (needs a client key when auth is on) |
-| `GET` | `/v1/models` | Available models |
+| `GET` | `/v1/models` | Available models (client key only — the admin password is refused) |
 | `GET` | `/health` | Health check (never calls upstream; reports the last known catalog state) |
 | `GET` | `/` | Dashboard |
 | `GET`/`PUT` | `/api/config` | Read / update configuration |

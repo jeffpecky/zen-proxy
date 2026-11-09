@@ -14,19 +14,18 @@ import { num, textOf, toBool } from "../util.mjs"
 import { anthropicError, anthropicSystemText } from "../wire/anthropic.mjs"
 
 
-// A model call needs a client key, an admin read needs the password — this
-// route serves both jobs, so it accepts either. It used to require the DASHBOARD
-// password, which meant an SDK pointed at /v1/models with its API key (the key
-// it already sends on /v1/messages) was refused, and so was the launcher's own
-// catalog read when no password was configured at all.
+// A client key, and nothing else. /v1/models is a model-call surface — the same
+// credential that opens /v1/chat/completions opens it — so the admin password
+// must not reach it: a dashboard credential that also works on an inference
+// route is one leak away from being an inference key.
+//
+// The dashboard does NOT read this route (it uses /api/status), and the
+// launcher catalog also comes from /api/status, so nothing on the admin side
+// depends on the password here. An install with no client key minted cannot
+// list models until it makes one, which is the intended reading of "key only".
 async function handleModels(req, res) {
   const presented = bearer(req) || apiKeyHeader(req)
-  const password = String(config.adminPassword ?? "")
-  const ok =
-    (password && safeEqual(presented, password)) ||
-    Boolean(resolveApiKey(presented)) ||
-    !dashboardAuthRequired()
-  if (!ok) return json(res, 401, { error: "unauthorized" })
+  if (!resolveApiKey(presented)) return json(res, 401, { error: "unauthorized" })
   const cache = await fetchModels()
   json(res, 200, { object: "list", data: cache.data, ok: cache.ok })
 }
