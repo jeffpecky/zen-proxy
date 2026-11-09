@@ -47,7 +47,7 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
   if (!clientId) {
     if (!failureLogged) {
       failureLogged = true
-      log("relay signal: RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no c-<id> userinfo — 429s cannot be reported")
+      log("relay signal: RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no usable username — 429s cannot be reported")
     }
     return
   }
@@ -79,10 +79,11 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
     })
 }
 
-// Boot-time wiring check. Two settings have to agree (the token turns reporting
-// on, and PROXY_URL's userinfo names this process to the relay), so a mismatch
-// is worth one explicit line rather than a report that is silently 401'd or
-// unbound. Returns the problem, or null when the wiring is complete (or off
+// Boot-time wiring check. The token turns reporting on; PROXY_URL's username
+// names this process to the relay. A URL with no username at all (or a
+// `lane-N` pin, which the relay reserves) has no identity to report as, and
+// that is worth one explicit line rather than a report that is silently
+// refused. Returns the problem, or null when the wiring is complete (or off
 // entirely). A return value, not a log call: the boot banner is buffered and
 // written in one piece, and anything logged mid-build would splice into the
 // middle.
@@ -90,7 +91,7 @@ export function relayWiringIssue() {
   if (!config.relaySignalToken) return null
   const clientId = effectiveClientId()
   if (!clientId) {
-    return "RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no c-<id> userinfo — 429s cannot be reported"
+    return "RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no usable username — 429s cannot be reported"
   }
   if (!config.proxyEnabled) {
     return "RELAY_SIGNAL_TOKEN is set but the egress proxy is disabled — there is no relay to report to"

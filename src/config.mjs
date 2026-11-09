@@ -108,9 +108,10 @@ const DEFAULT_CONFIG = {
   // CONNECT pipe, so it can never read the 429 that happens inside the tunnel;
   // this report is the only way a real throttle reaches the pool. Empty = off.
   //
-  // The client id is the userinfo half of proxyUrl (`c-<id>`) — that is how the
-  // relay maps this process to the lane it served. There is no separate setting
-  // for it: effectiveClientId() reads it off proxyUrl on every use.
+  // The client id is the username half of proxyUrl — any name, `runner`
+  // included. That is how the relay maps this process to the lane it served.
+  // There is no separate setting for it: effectiveClientId() reads it off
+  // proxyUrl on every use.
   relaySignalToken: ENV.RELAY_SIGNAL_TOKEN ?? "",
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
   // silently replay the request over this machine's real IP — leaking the
@@ -248,18 +249,24 @@ function loadConfig() {
 }
 
 
-// The client-id shape the relay accepts as `c-<id>` userinfo.
-const CLIENT_ID_SHAPE = /^c-[A-Za-z0-9_-]{1,64}$/
+// The proxy username is this process's identity to the relay — any name works,
+// `runner` included. Only what the relay itself refuses is excluded: `lane-N`
+// (its probe pin, not an identity) and anything that would carry whitespace or
+// a control character. Kept byte-identical to the relay's own check so a URL
+// this accepts is never a report the relay silently drops.
+const LANE_PIN_SHAPE = /^lane-\d+$/
+const CLIENT_ID_SHAPE = /^[^\s:\u0000-\u001f\u007f]{1,64}$/
 
-// The client id the relay knows this process by. It is the `c-<id>` userinfo of
-// proxyUrl — the password half is the relay's own credential, checked there.
-// Read from the URL on every use rather than stored: a copy would go stale the
-// moment the proxy URL is retyped in the dashboard, and a stale id means every
-// 429 report is silently dropped.
+// The client id the relay knows this process by: the username half of proxyUrl.
+// The password half is the relay's own credential, checked there. Read from the
+// URL on every use rather than stored: a copy would go stale the moment the
+// proxy URL is retyped in the dashboard, and a stale id means every 429 report
+// is silently dropped.
 function effectiveClientId(cfg = config) {
   try {
-    const user = new URL(String(cfg.proxyUrl)).username
-    return CLIENT_ID_SHAPE.test(user) ? user : ""
+    // URL.username is percent-encoded; the relay sees the decoded userinfo.
+    const user = decodeURIComponent(new URL(String(cfg.proxyUrl)).username)
+    return CLIENT_ID_SHAPE.test(user) && !LANE_PIN_SHAPE.test(user) ? user : ""
   } catch {
     return ""
   }

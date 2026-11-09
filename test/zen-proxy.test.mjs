@@ -2666,9 +2666,20 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
     assert.equal(zp.relayWiringIssue(), null, "the userinfo is the id")
     assert.equal(zp.effectiveClientId(), "c-agent1")
 
-    // No c-<id> in the URL: nothing to report as.
+    // Any username is an identity — the relay's wizard default included. The
+    // token is the capability; the name is only who is reporting.
     zp.saveConfig({ relaySignalToken: "tok", proxyUrl: "http://runner:p@h:1" })
-    assert.match(zp.relayWiringIssue(), /no c-<id> userinfo/)
+    assert.equal(zp.relayWiringIssue(), null)
+    assert.equal(zp.effectiveClientId(), "runner")
+
+    // No username at all: nothing to report as.
+    zp.saveConfig({ relaySignalToken: "tok", proxyUrl: "http://:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /no usable username/)
+    assert.equal(zp.effectiveClientId(), "")
+
+    // `lane-N` is the relay's probe pin, never an identity.
+    zp.saveConfig({ relaySignalToken: "tok", proxyUrl: "http://lane-2:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /no usable username/)
     assert.equal(zp.effectiveClientId(), "")
   })
 
