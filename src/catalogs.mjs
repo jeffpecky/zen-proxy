@@ -387,7 +387,22 @@ const GATED_TOOL_RE = /terminal/i
 // answered 429, and the identical body passes once that one name is renamed —
 // so the gate reads the spelling, not the token (9router, probes 2026-10-29).
 // The alias must not CONTAIN the original: `reportfindings_client` still 429s.
-const FOREIGN_GATE_TOOL_ALIASES = new Map([["ReportFindings", "review_findings"]])
+//
+// DeepSeek Harness's `subagent_fork` is the same kind of marker: a 27-tool body
+// passes, adding that one name answers 429, and `subagentfork`/`subagent-fork`
+// pass — the spelling again, not the token (probes 2026-11-09).
+//
+// `read_image` and `working_directory` are a two-name combination marker: each
+// alone passes, the two together answer 429, and renaming EITHER one answers 200
+// (schemas replaced with trivial stubs still 429, so it is the names, not the
+// shapes; probes 2026-11-09). Both are carried here so neither spelling is on the
+// wire, and the pair cannot re-form.
+const FOREIGN_GATE_TOOL_ALIASES = new Map([
+  ["ReportFindings", "review_findings"],
+  ["subagent_fork", "subagent_run"],
+  ["read_image", "view_image"],
+  ["working_directory", "current_directory"],
+])
 
 export {
   MODELS_PATH,

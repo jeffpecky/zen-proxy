@@ -108,13 +108,10 @@ const DEFAULT_CONFIG = {
   // CONNECT pipe, so it can never read the 429 that happens inside the tunnel;
   // this report is the only way a real throttle reaches the pool. Empty = off.
   //
-  // The client id is the userinfo half of proxyUrl (`c-<id>`): that is how the
-  // relay maps this process to the lane it served. Leaving it empty is the
-  // normal case — effectiveClientId() reads it off proxyUrl, so there is no
-  // second value to keep in sync. Setting it explicitly wins and a disagreement
-  // is one loud boot line instead of silent per-request loss.
+  // The client id is the userinfo half of proxyUrl (`c-<id>`) — that is how the
+  // relay maps this process to the lane it served. There is no separate setting
+  // for it: effectiveClientId() reads it off proxyUrl on every use.
   relaySignalToken: ENV.RELAY_SIGNAL_TOKEN ?? "",
-  clientId: ENV.ZEN_PROXY_CLIENT_ID ?? "",
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
   // silently replay the request over this machine's real IP — leaking the
   // address the proxy exists to hide, and burning its bucket. Strict means
@@ -167,7 +164,18 @@ function loadConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"))
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("config file must hold a JSON object")
+    // clientId was a stored setting that had to match proxyUrl's userinfo. It
+    // is derived from that URL now, so a leftover key is dead weight — and a
+    // value typed there would silently outrank the URL. Drop it here, before any
+    // migration below copies the file back to disk.
+    const hadClientId = Object.hasOwn(raw, "clientId")
+    delete raw.clientId
     const merged = { ...DEFAULT_CONFIG, ...raw }
+    if (hadClientId) {
+      try {
+        writeConfigFile(raw)
+      } catch {}
+    }
     // A config file that predates the models.json catalog still holds a list
     // written by an older build. Those are only ever subsets of what we shipped
     // (the runtime sync used to prune dead entries and save the result), so
@@ -243,14 +251,12 @@ function loadConfig() {
 // The client-id shape the relay accepts as `c-<id>` userinfo.
 const CLIENT_ID_SHAPE = /^c-[A-Za-z0-9_-]{1,64}$/
 
-// A client id is not operator configuration: the relay identifies this process
-// by the proxy URL's userinfo, so when ZEN_PROXY_CLIENT_ID is absent that URL is
-// already the answer. An explicit id still wins (relayWiringIssue() reports a
-// disagreement loudly). Derived on every read, never stored: a persisted copy
-// would go stale the moment the proxy URL is retyped in the dashboard, and a
-// stale id means every 429 report is silently dropped.
+// The client id the relay knows this process by. It is the `c-<id>` userinfo of
+// proxyUrl — the password half is the relay's own credential, checked there.
+// Read from the URL on every use rather than stored: a copy would go stale the
+// moment the proxy URL is retyped in the dashboard, and a stale id means every
+// 429 report is silently dropped.
 function effectiveClientId(cfg = config) {
-  if (cfg.clientId) return cfg.clientId
   try {
     const user = new URL(String(cfg.proxyUrl)).username
     return CLIENT_ID_SHAPE.test(user) ? user : ""

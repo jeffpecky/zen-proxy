@@ -47,7 +47,7 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
   if (!clientId) {
     if (!failureLogged) {
       failureLogged = true
-      log("relay signal: RELAY_SIGNAL_TOKEN is set but no client id — set ZEN_PROXY_CLIENT_ID or carry c-<id> as PROXY_URL's userinfo; 429s cannot be reported")
+      log("relay signal: RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no c-<id> userinfo — 429s cannot be reported")
     }
     return
   }
@@ -80,37 +80,23 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
 }
 
 // Boot-time wiring check. Two settings have to agree (the token turns reporting
-// on, the client id names this process to the relay, and the id must also be
-// the proxy userinfo the relay authenticated), so a mismatch is worth one
-// explicit line rather than a report that is silently 401'd or unbound.
-// Returns the problem, or null when the wiring is complete (or off entirely).
-// A return value, not a log call: the boot banner is buffered and written in
-// one piece, and anything logged mid-build would splice into the middle.
+// on, and PROXY_URL's userinfo names this process to the relay), so a mismatch
+// is worth one explicit line rather than a report that is silently 401'd or
+// unbound. Returns the problem, or null when the wiring is complete (or off
+// entirely). A return value, not a log call: the boot banner is buffered and
+// written in one piece, and anything logged mid-build would splice into the
+// middle.
 export function relayWiringIssue() {
   if (!config.relaySignalToken) return null
   const clientId = effectiveClientId()
   if (!clientId) {
-    return "RELAY_SIGNAL_TOKEN is set but there is no client id — set ZEN_PROXY_CLIENT_ID or carry c-<id> as PROXY_URL's userinfo"
-  }
-  if (!/^c-[A-Za-z0-9_-]{1,64}$/.test(clientId)) {
-    return "ZEN_PROXY_CLIENT_ID must look like c-<id> (letters, digits, _ or -)"
+    return "RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no c-<id> userinfo — 429s cannot be reported"
   }
   if (!config.proxyEnabled) {
     return "RELAY_SIGNAL_TOKEN is set but the egress proxy is disabled — there is no relay to report to"
   }
   if (!config.proxyUrl) {
     return "RELAY_SIGNAL_TOKEN is set but PROXY_URL is empty — there is no relay to report to"
-  }
-  let user = null
-  try {
-    user = new URL(String(config.proxyUrl)).username
-  } catch {
-    // A malformed proxyUrl is reported by the transport itself.
-    return null
-  }
-  if (user !== clientId) {
-    return `PROXY_URL must carry ${clientId} as its userinfo (got ${user || "none"}) — `
-      + "the relay identifies this client by it, so reports would be dropped"
   }
   return null
 }

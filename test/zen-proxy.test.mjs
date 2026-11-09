@@ -2539,7 +2539,6 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
       proxyEnabled: true,
       relaySignalToken: "tok-123",
-      clientId: "c-agent1",
     })
     const m = zp.config.fallbackModels[0]
     const posted = []
@@ -2576,7 +2575,6 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
       proxyEnabled: true,
       relaySignalToken: "tok-123",
-      clientId: "c-agent1",
     })
     const m = zp.config.fallbackModels[0]
     const posted = []
@@ -2608,7 +2606,7 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       { relaySignalToken: "", proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000", proxyEnabled: true },
       { relaySignalToken: "tok-123", proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000", proxyEnabled: false },
     ]) {
-      zp.saveConfig({ retriesPerModel: 0, clientId: "c-agent1", ...cfg })
+      zp.saveConfig({ retriesPerModel: 0, ...cfg })
       await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), mockRes())
     }
     assert.deepEqual(posted, [])
@@ -2620,7 +2618,6 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
       proxyEnabled: true,
       relaySignalToken: "tok-123",
-      clientId: "c-agent1",
     })
     const m = zp.config.fallbackModels[0]
     globalThis.fetch = async (u) => {
@@ -2646,7 +2643,7 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       ["https://c-a:p@relay.example.com", "https://relay.example.com/__signal"],
       ["https://c-a:p@relay.example.com:8443", "https://relay.example.com:8443/__signal"],
     ]
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-a", proxyEnabled: true })
+    zp.saveConfig({ relaySignalToken: "tok", proxyEnabled: true })
     for (const [proxyUrl, want] of cases) {
       seen.length = 0
       zp.saveConfig({ proxyUrl })
@@ -2659,23 +2656,44 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
     assert.deepEqual(seen, [], "a socks5 egress has no control path")
   })
 
-  test("an unset client id is taken from the proxy URL's userinfo", () => {
-    // The relay identifies this process by the URL it dials, so the operator
-    // does not have to type the id twice — and a copy that went stale after a
-    // proxy change is exactly how reports stop arriving.
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://c-agent1:p@h:1" })
+  test("the client id is the proxy URL's userinfo, and nothing else", () => {
+    // The relay identifies this process by the URL it dials. There is no second
+    // setting: a stored copy would outrank the URL, and a stale one is exactly
+    // how every 429 report silently stops arriving.
+    assert.equal("clientId" in zp.config, false, "clientId is not a config setting")
+
+    zp.saveConfig({ relaySignalToken: "tok", proxyUrl: "http://c-agent1:p@h:1" })
     assert.equal(zp.relayWiringIssue(), null, "the userinfo is the id")
+    assert.equal(zp.effectiveClientId(), "c-agent1")
 
-    // No c-<id> in the URL and none configured: nothing to report as.
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://runner:p@h:1" })
-    assert.match(zp.relayWiringIssue(), /no client id/)
+    // No c-<id> in the URL: nothing to report as.
+    zp.saveConfig({ relaySignalToken: "tok", proxyUrl: "http://runner:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /no c-<id> userinfo/)
+    assert.equal(zp.effectiveClientId(), "")
+  })
 
-    // An explicit id still wins, and a disagreement is loud.
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "agent1", proxyUrl: "http://c-agent1:p@h:1" })
-    assert.match(zp.relayWiringIssue(), /must look like c-<id>/)
-
-    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-agent1", proxyUrl: "http://someone-else:p@h:1" })
-    assert.match(zp.relayWiringIssue(), /must carry c-agent1 as its userinfo/)
+  test("a stored clientId from an older build is dropped on load", () => {
+    // It used to outrank the URL. Leaving it in the file would let a stale id
+    // win over the proxy the operator actually configured.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-cid-"))
+    const cfgPath = path.join(dir, "zen-proxy.json")
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      port: 45998,
+      proxyUrl: "http://c-agent1:p@h:1",
+      clientId: "c-stale",
+    }))
+    const script = `process.env.ZEN_PROXY_CONFIG=${JSON.stringify(cfgPath)}
+const m = await import(${JSON.stringify(new URL("../src/config.mjs", import.meta.url).href)})
+console.log(JSON.stringify({ key: "clientId" in m.config, id: m.effectiveClientId() }))`
+    try {
+      const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
+      const out = JSON.parse(stdout.trim().split("\n").pop())
+      assert.equal(out.key, false, "the dead key is gone from memory")
+      assert.equal(out.id, "c-agent1", "and the URL's id wins")
+      assert.equal("clientId" in JSON.parse(fs.readFileSync(cfgPath, "utf8")), false, "and from the file")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("an install with an empty password adopts the shipped default", () => {

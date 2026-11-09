@@ -174,7 +174,6 @@ async function handleApiConfig(req, res) {
       // are coerced here rather than trusted to be strings: this is the only
       // place a dashboard body enters them.
       cleaned.relaySignalToken = String(cleaned.relaySignalToken ?? "").trim()
-      cleaned.clientId = String(cleaned.clientId ?? "").trim()
       if (!Array.isArray(cleaned.fallbackModels)) {
         cleaned.fallbackModels = config.fallbackModels
       } else {

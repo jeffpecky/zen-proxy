@@ -18,6 +18,7 @@ export {
   sanitize,
   maskKey,
   maskProxyUrl,
+  effectiveClientId,
   isFallbackModelsPinned,
 } from "./config.mjs"
 export {
