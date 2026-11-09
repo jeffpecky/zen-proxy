@@ -79,6 +79,7 @@ export {
   exhaustedFreeVerdict,
 } from "./retry.mjs"
 export { recordReq, requestStats, syncState } from "./stats.mjs"
+export { reportRelay, relayWiringIssue } from "./relay.mjs"
 export {
   anthropicToChatBody,
   anthropicToChatMessages,

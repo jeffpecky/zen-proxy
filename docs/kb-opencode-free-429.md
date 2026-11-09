@@ -221,6 +221,19 @@ those: a retry through the same proxy leaves from the same address, so it lands
 in the same bucket. The boot log and the 429 log line both say so rather than
 letting "rotated" imply a new exit.
 
+When `RELAY_SIGNAL_TOKEN` is set the 429 is *also* reported out of band
+(`src/relay.mjs` → `POST /__signal` on the proxy's own host and port, bearer
+token, body `{clientId, status, model, retryAfter}`). That is not a third
+rotation step in this process — the relay is a different exit entirely. It owns
+the lanes, maps `ZEN_PROXY_CLIENT_ID` to the lane it served, cools it so the
+next tunnel rotates, and hands the report to its rotation controller, which
+restarts that egress container onto a fresh IP. A relay pool is the case where
+"a different exit" is not an operator action.
+
+The one 429 that is never reported is `exhaustedFreeVerdict()`: that is the
+caller's own spent allowance, a verdict on the identity, and restarting a WARP
+container would not fix it.
+
 Then the existing ladder runs: same-model retries (`retriesPerModel`, default 2),
 then BYOK escalation for a genuinely spent allowance, then the next candidate
 model. A 429 that survives all of that surfaces as 429 to the caller.
@@ -234,9 +247,17 @@ does by setting a different proxy.
 
 9router briefly reported 429s to an external relay, then removed it: detection is
 fully delegated to a host prober that speaks the same TLS identity as real
-traffic. zen-proxy has no relay and no prober — the sync loop's own health probes
-already go through the same transport, so a probe 429 is the same verdict a real
-request would get.
+traffic. zen-proxy has no prober — the sync loop's own health probes already go
+through the same transport, so a probe 429 is the same verdict a real request
+would get.
+
+The relay report added since is not that design. It is not detection: this
+process already has the verdict. It exists because a relay in front of the
+egress is a raw `CONNECT` pipe and cannot read a status inside the tunnel, so
+the one process that terminated that TLS is the only one that can say which
+egress to condemn. It is opt-in (`RELAY_SIGNAL_TOKEN` unset ⇒ no request is
+made), fire-and-forget, never delays or alters the caller's response, and names
+only this client — never a lane.
 
 ## A/B body files kept for re-verification
 

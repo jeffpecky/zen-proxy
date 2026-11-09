@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url"
 import { ensureDefaultKey } from "./src/apikeys.mjs"
 import { CONFIG_PATH, config, writeConfigFile } from "./src/config.mjs"
 import { log } from "./src/log.mjs"
+import { relayWiringIssue } from "./src/relay.mjs"
 import { server, startConfigWatch } from "./src/server.mjs"
 import { scheduleSync, scheduleUA, syncModels, refreshUA } from "./src/sync.mjs"
 import { loadWreq, maskProxyUrl } from "./src/tls.mjs"
@@ -112,11 +113,20 @@ server.listen(config.port, config.host, async () => {
   }
   if (config.proxyUrl) {
     say(`   egress       ${maskProxyUrl(config.proxyUrl)}`)
-    // One proxy is one exit IP, so a 429 retry leaves from the same bucket.
-    // Say it once rather than letting "the proxy is configured" imply a
-    // rotation this proxy cannot perform.
-    say("                429 retries leave from the same exit IP; change the proxy to escape a drained bucket")
+    // A relay pool rotates the egress on a reported 429; a plain proxy does
+    // not, and saying nothing would let "a proxy is configured" imply a
+    // rotation it cannot perform.
+    say(
+      config.relaySignalToken
+        ? "                429s are reported to the relay, which rotates the egress"
+        : "                429 retries leave from the same exit IP; change the proxy to escape a drained bucket",
+    )
   }
+  // Part of the same buffered block: a wiring mismatch means 429s silently
+  // never reach the pool, which is exactly the failure this feature exists to
+  // prevent, so it belongs in the banner rather than in a line that scrolls by.
+  const relayIssue = relayWiringIssue()
+  if (relayIssue) say(`   ✗  relay signal: ${relayIssue}`)
 
   // Every install gets a client key at boot: it is what the dashboard shows and
   // copies, and a loopback box that minted none would render an empty field.

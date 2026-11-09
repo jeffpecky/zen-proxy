@@ -2327,6 +2327,23 @@ describe("handleApiConfig", () => {
     assert.equal(zp.config.defaultZenKey, "zen-real-abcdef")
   })
 
+  test("PUT rejects the masked relay token (keeps existing)", async () => {
+    // relaySignalToken is a bearer credential for the relay's control path, so
+    // it is masked like the Zen key — and a dashboard save echoes the mask back.
+    // Writing it verbatim would replace the credential with asterisks and every
+    // 429 report would start 401ing.
+    const token = "relay-token-abcdef"
+    zp.saveConfig({ adminPassword: "admin-1", relaySignalToken: token })
+    assert.match(zp.sanitize(zp.config).relaySignalToken, /••••••/, "masked on the way out")
+    const req = mockReq({
+      method: "PUT",
+      headers: { authorization: "Bearer admin-1", "content-type": "application/json" },
+      _body: JSON.stringify({ relaySignalToken: zp.sanitize(zp.config).relaySignalToken, port: zp.config.port }),
+    })
+    await zp.handleApiConfig(req, mockRes())
+    assert.equal(zp.config.relaySignalToken, token, "the stored token survives the round-trip")
+  })
+
   test('PUT autoSync "0" → false', async () => {
     const req = mockReq({ _admin: true, method: "PUT", headers: { "content-type": "application/json" }, _body: JSON.stringify({ autoSync: "0", port: zp.config.port }) })
     const res = mockRes()
@@ -2453,6 +2470,155 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  // ── relay signal reporting ──────────────────────────────────────────
+  // The relay is a CONNECT pipe, so it never sees a 429: this process is the
+  // only witness and has to say so out of band. A miswired report would look
+  // exactly like a healthy pool, so the checks cover both ends.
+  test("a relay 429 is reported out of band with the client id and the model", async () => {
+    zp.saveConfig({
+      retriesPerModel: 0,
+      proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
+      proxyEnabled: true,
+      relaySignalToken: "tok-123",
+      clientId: "c-agent1",
+    })
+    const m = zp.config.fallbackModels[0]
+    const posted = []
+    let calls = 0
+    globalThis.fetch = async (u, opts = {}) => {
+      // The report goes to the relay's control path on the proxy's own port.
+      if (String(u).includes("/__signal")) {
+        posted.push({ url: String(u), headers: opts.headers, body: JSON.parse(opts.body) })
+        return new Response(null, { status: 204 })
+      }
+      // A 429 on the first attempt only. Reporting is per throttled attempt by
+      // design: the retry opens a fresh tunnel, so a second 429 would be a
+      // different lane that also has to be condemned. One 429, one report.
+      calls += 1
+      if (calls === 1) return jsonResponse({ error: { message: "rate limited" } }, 429, { "retry-after": "30" })
+      return jsonResponse({ model: "ok", choices: [{ message: { content: "hi" } }] })
+    }
+    await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), mockRes())
+
+    assert.equal(posted.length, 1, "one report per 429, not one per retried attempt")
+    assert.equal(posted[0].url, "http://10.0.0.5:3000/__signal")
+    assert.equal(posted[0].headers.authorization, "Bearer tok-123")
+    assert.deepEqual(
+      { clientId: posted[0].body.clientId, status: posted[0].body.status, model: posted[0].body.model, retryAfter: posted[0].body.retryAfter },
+      { clientId: "c-agent1", status: 429, model: m, retryAfter: 30 },
+    )
+  })
+
+  test("the caller's own spent allowance is not reported to the relay", async () => {
+    // "Free usage limit reached" is a quota verdict on the identity, not a
+    // throttled egress; restarting a relay container would not fix it.
+    zp.saveConfig({
+      retriesPerModel: 0,
+      proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
+      proxyEnabled: true,
+      relaySignalToken: "tok-123",
+      clientId: "c-agent1",
+    })
+    const m = zp.config.fallbackModels[0]
+    const posted = []
+    globalThis.fetch = async (u, opts = {}) => {
+      if (String(u).includes("/__signal")) {
+        posted.push(JSON.parse(opts.body))
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse(
+        { error: { type: "FreeUsageLimitError", message: "Free usage limit reached — subscribe to opencode go" } },
+        429,
+      )
+    }
+    await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), mockRes())
+    assert.deepEqual(posted, [], "a spent allowance must not condemn an egress")
+  })
+
+  test("no report is sent when the token is unset or the proxy is off", async () => {
+    const m = zp.config.fallbackModels[0]
+    const posted = []
+    globalThis.fetch = async (u, opts = {}) => {
+      if (String(u).includes("/__signal")) {
+        posted.push(JSON.parse(opts.body))
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse({ error: { message: "rate limited" } }, 429)
+    }
+    for (const cfg of [
+      { relaySignalToken: "", proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000", proxyEnabled: true },
+      { relaySignalToken: "tok-123", proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000", proxyEnabled: false },
+    ]) {
+      zp.saveConfig({ retriesPerModel: 0, clientId: "c-agent1", ...cfg })
+      await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), mockRes())
+    }
+    assert.deepEqual(posted, [])
+  })
+
+  test("a relay that is down never affects the client response", async () => {
+    zp.saveConfig({
+      retriesPerModel: 0,
+      proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
+      proxyEnabled: true,
+      relaySignalToken: "tok-123",
+      clientId: "c-agent1",
+    })
+    const m = zp.config.fallbackModels[0]
+    globalThis.fetch = async (u) => {
+      if (String(u).includes("/__signal")) throw new Error("ECONNREFUSED")
+      return jsonResponse({ error: { message: "rate limited" } }, 429)
+    }
+    const res = mockRes()
+    await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), res)
+    assert.equal(res.state.status, 429, "the caller still gets the upstream verdict")
+  })
+
+  test("the report targets the proxy's own scheme, host and port", () => {
+    // A tunnels install reaches the relay over an https public URL; forcing
+    // http there would post the report at a TLS port. A socks5 egress is some
+    // other proxy, not a relay, and has no control path at all.
+    const seen = []
+    globalThis.fetch = async (u) => {
+      seen.push(String(u))
+      return new Response(null, { status: 204 })
+    }
+    const cases = [
+      ["http://c-a:p@10.0.0.5:3000", "http://10.0.0.5:3000/__signal"],
+      ["https://c-a:p@relay.example.com", "https://relay.example.com/__signal"],
+      ["https://c-a:p@relay.example.com:8443", "https://relay.example.com:8443/__signal"],
+    ]
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-a", proxyEnabled: true })
+    for (const [proxyUrl, want] of cases) {
+      seen.length = 0
+      zp.saveConfig({ proxyUrl })
+      zp.reportRelay({ status: 429, model: "m" })
+      assert.deepEqual(seen, [want], `endpoint for ${proxyUrl}`)
+    }
+    seen.length = 0
+    zp.saveConfig({ proxyUrl: "socks5://c-a:p@10.0.0.5:1080" })
+    zp.reportRelay({ status: 429, model: "m" })
+    assert.deepEqual(seen, [], "a socks5 egress has no control path")
+  })
+
+  test("the wiring check catches a proxy URL whose userinfo is not the client id", () => {
+    // The relay resolves a report by the userinfo it authenticated, so these
+    // two settings disagreeing is the whole feature silently not working.
+    zp.saveConfig({ relaySignalToken: "", clientId: "", proxyUrl: "" })
+    assert.equal(zp.relayWiringIssue(), null, "off is not an error")
+
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "", proxyUrl: "http://c-a:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /ZEN_PROXY_CLIENT_ID is empty/)
+
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "agent1", proxyUrl: "http://c-agent1:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /must look like c-<id>/)
+
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-agent1", proxyUrl: "http://someone-else:p@h:1" })
+    assert.match(zp.relayWiringIssue(), /must carry c-agent1 as its userinfo/)
+
+    zp.saveConfig({ relaySignalToken: "tok", clientId: "c-agent1", proxyUrl: "http://c-agent1:p@h:1" })
+    assert.equal(zp.relayWiringIssue(), null)
   })
 
   test("an install with an empty password adopts the shipped default", () => {

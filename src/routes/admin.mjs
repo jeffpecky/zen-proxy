@@ -165,6 +165,17 @@ async function handleApiConfig(req, res) {
       if (cleaned.defaultZenKey === sanitize({ defaultZenKey: config.defaultZenKey }).defaultZenKey) {
         cleaned.defaultZenKey = config.defaultZenKey
       }
+      // Same round-trip rule: the dashboard echoes the mask back on every save,
+      // so an unchanged mask keeps the stored token instead of writing asterisks
+      // over it.
+      if (cleaned.relaySignalToken === sanitize({ relaySignalToken: config.relaySignalToken }).relaySignalToken) {
+        cleaned.relaySignalToken = config.relaySignalToken
+      }
+      // Both are interpolated into a request (a header and a JSON body), so they
+      // are coerced here rather than trusted to be strings: this is the only
+      // place a dashboard body enters them.
+      cleaned.relaySignalToken = String(cleaned.relaySignalToken ?? "").trim()
+      cleaned.clientId = String(cleaned.clientId ?? "").trim()
       if (!Array.isArray(cleaned.fallbackModels)) {
         cleaned.fallbackModels = config.fallbackModels
       } else {

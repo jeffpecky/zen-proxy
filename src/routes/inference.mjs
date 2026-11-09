@@ -7,6 +7,7 @@ import { log } from "../log.mjs"
 import { modelFormat, resolveModel } from "../model.mjs"
 import { authForUpstream, json, readBody } from "../net.mjs"
 import { bridgePreamble, injectPreamble } from "../preamble.mjs"
+import { reportRelay } from "../relay.mjs"
 import { exhaustedFreeVerdict, parseRetryAfter, retryableUpstream, transientUpstream } from "../retry.mjs"
 import { rotateEgress } from "../session.mjs"
 import { recordObserved, recordReq } from "../stats.mjs"
@@ -187,6 +188,14 @@ async function handleMessages(req, res) {
         rotateEgress(req)
         if (!rotated429) {
           rotated429 = true
+          // One report per client request, not per attempt: the retry ladder
+          // can burn a dozen 429s for one call, and the relay only needs to
+          // learn that this egress is throttled once. Not the caller's own
+          // spent allowance though — that is a quota verdict on the identity,
+          // and restarting the relay's container would not fix it.
+          if (!exhaustedFreeVerdict(429, lastErr)) {
+            reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          }
           log(
             config.proxyUrl
               ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
@@ -498,6 +507,14 @@ async function handleChat(req, res, responsesRoute = false) {
         rotateEgress(req)
         if (!rotated429) {
           rotated429 = true
+          // One report per client request, not per attempt: the retry ladder
+          // can burn a dozen 429s for one call, and the relay only needs to
+          // learn that this egress is throttled once. Not the caller's own
+          // spent allowance though — that is a quota verdict on the identity,
+          // and restarting the relay's container would not fix it.
+          if (!exhaustedFreeVerdict(429, lastErr)) {
+            reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          }
           log(
             config.proxyUrl
               ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"

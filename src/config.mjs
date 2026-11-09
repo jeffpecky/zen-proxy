@@ -104,6 +104,15 @@ const DEFAULT_CONFIG = {
   // "off for now" does not mean "erase what I typed". Defaults on when a proxy
   // is configured, so an install that only set PROXY_URL behaves as before.
   proxyEnabled: ENV.PROXY_ENABLED === "0" ? false : true,
+  // Out-of-band rate-limit reporting (see src/relay.mjs). The relay is a raw
+  // CONNECT pipe, so it can never read the 429 that happens inside the tunnel;
+  // this report is the only way a real throttle reaches the pool. Empty = off.
+  //
+  // clientId must be the userinfo half of proxyUrl (`c-<id>`), because that is
+  // how the relay maps this process to the lane it served. Boot checks the two
+  // agree, so a mismatch is one loud line instead of silent per-request loss.
+  relaySignalToken: ENV.RELAY_SIGNAL_TOKEN ?? "",
+  clientId: ENV.ZEN_PROXY_CLIENT_ID ?? "",
   // With one proxy (or a pool that can go down) a failed tunnel would otherwise
   // silently replay the request over this machine's real IP — leaking the
   // address the proxy exists to hide, and burning its bucket. Strict means
@@ -313,6 +322,9 @@ function sanitize(cfg) {
   // adminAuth, so whoever can read this response already knows the password.
   // The Zen key stays masked: it is a THIRD-PARTY secret, not one of ours.
   if (out.defaultZenKey) out.defaultZenKey = maskKey(out.defaultZenKey)
+  // The relay signal token is a bearer credential for the relay's control path.
+  // Masked like the Zen key for the same reason: it is a third-party secret.
+  if (out.relaySignalToken) out.relaySignalToken = maskKey(out.relaySignalToken)
   // proxyUrl is NOT masked either. It is shown as typed so the operator can see
   // which exit is configured and rotate it by retyping; hiding host and port
   // only made two proxies look identical. The dashboard is behind adminAuth.
