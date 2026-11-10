@@ -3736,6 +3736,21 @@ describe("opencode tool bridge", () => {
     assert.deepEqual(JSON.parse(args), { file_path: "/tmp/a", limit: 10 })
   })
 
+  test("Read's limit/offset are coerced and clamped, because models send them as strings", () => {
+    // Claude Code's Read rejects `limit: "100"` — the schema says integer. The
+    // free lanes emit both shapes, and 2000 is the tool's own ceiling.
+    const { args } = zp.remapAgentTool("read", JSON.stringify({ filePath: "/f", limit: "100", offset: "-5" }))
+    assert.deepEqual(JSON.parse(args), { file_path: "/f", limit: 100, offset: 0 })
+
+    const huge = JSON.parse(zp.remapAgentTool("read", JSON.stringify({ filePath: "/f", limit: 99999 })).args)
+    assert.equal(huge.limit, 2000)
+  })
+
+  test("Read arguments that are already sane are left exactly as they arrived", () => {
+    const { args } = zp.remapAgentTool("read", JSON.stringify({ file_path: "/f", offset: 20, limit: 50 }))
+    assert.deepEqual(JSON.parse(args), { file_path: "/f", offset: 20, limit: 50 })
+  })
+
   test("Edit tool call maps oldString/newString to snake_case", () => {
     const { name, args } = zp.remapAgentTool("edit", JSON.stringify({ filePath: "/f", oldString: "a", newString: "b", replaceAll: true }))
     assert.equal(name, "Edit")
@@ -6745,6 +6760,41 @@ describe("upstream vendor reasoning aliases are read, not just reasoning_content
     assert.ok(res.body.includes('"thinking":"think"'), res.body)
     assert.ok(res.body.includes('"thinking":"ing"'), res.body)
     assert.ok(res.body.includes('"text":"hi"'), res.body)
+  })
+
+  test("thinking that arrives after the text block opened does not cite an unopened block", async () => {
+    // The failure Claude Code reports as "The response stream was malformed":
+    // a provider that interleaves reasoning with content (the deepseek free
+    // lanes do) opens the text block, then streams reasoning. The old guard only
+    // opened a thinking block when NEITHER block was open, so this delta went out
+    // at index -1 against a block that was never started — and the same for the
+    // matching content_block_stop.
+    const chunks = (async function* () {
+      yield `data: ${JSON.stringify({ choices: [{ delta: { content: "The user just said hi." } }] })}\n\n`
+      yield `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "no task yet" } }] })}\n\n`
+      yield `data: ${JSON.stringify({ choices: [{ delta: { content: " Answering." }, finish_reason: "stop" }] })}\n\n`
+      yield "data: [DONE]\n\n"
+    })()
+    const res = mockRes()
+    await zp.relayAnthropicStream(mockReq(), res, chunks, "deepseek-v4.1-flash-free", "deepseek-v4.1-flash-free")
+    await res.done
+
+    const events = res.body
+      .split("\n\n")
+      .filter((b) => b.startsWith("event: "))
+      .map((b) => JSON.parse(b.split("\ndata: ")[1]))
+
+    const started = new Set()
+    for (const ev of events) {
+      if (ev.type === "content_block_start") started.add(ev.index)
+      if (ev.type === "content_block_delta" || ev.type === "content_block_stop") {
+        assert.ok(started.has(ev.index), `${ev.type} cites block ${ev.index} before it was started`)
+      }
+      assert.ok(ev.index === undefined || ev.index >= 0, `${ev.type} has a negative index`)
+    }
+    // The reasoning still reaches the client, in a block of its own.
+    assert.ok(res.body.includes('"thinking":"no task yet"'), res.body)
+    assert.ok(res.body.includes('"text":"The user just said hi."'), res.body)
   })
 })
 

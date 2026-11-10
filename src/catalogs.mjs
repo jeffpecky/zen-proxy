@@ -121,8 +121,31 @@ function remapAgentTool(name, rawArgs) {
       out[k] = v
     }
   }
+  // Models emit these as strings often enough that Claude Code's Read, whose
+  // schema says integer, rejects the call outright. 2000 is the tool's own
+  // ceiling (9router's sanitizeReadArgs does the same). ponytail: the clamp
+  // lives here rather than in a per-tool table because Read is the only mapped
+  // tool with numeric args; add a table when a second one appears.
+  if (spec.name === "Read") sanitizeReadArgs(out)
   return { name: spec.name, args: JSON.stringify(out) }
 }
+
+function sanitizeReadArgs(args) {
+  const toInt = (v) => (typeof v === "string" && /^-?\d+$/.test(v.trim()) ? Number(v.trim()) : v)
+  args.limit = toInt(args.limit)
+  args.offset = toInt(args.offset)
+  if (typeof args.limit === "number") {
+    if (args.limit > 2000) args.limit = 2000
+    if (args.limit < 1) delete args.limit
+  }
+  if (typeof args.offset === "number" && args.offset < 0) args.offset = 0
+  // A `pages` range is a PDF-only argument; on anything else Read errors.
+  if ("pages" in args && !(typeof args.file_path === "string" && /\.pdf$/i.test(args.file_path) && typeof args.pages === "string" && /^\d+(?:-\d+)?$/.test(args.pages))) {
+    delete args.pages
+  }
+  return args
+}
+
 
 
 // ---- fingerprint tools ------------------------------------------------------

@@ -106,7 +106,17 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
             }
             const think = reasoningText(delta)
             if (think) {
-              if (!st.textOpen && !st.thinkOpen) {
+              // Open a thinking block whenever one is not already open — not
+              // only when nothing else is. A provider that interleaves
+              // reasoning with content (the deepseek free lanes do) opens the
+              // text block first, then streams reasoning; the old guard skipped
+              // the block and emitted thinking_delta at index -1 against a block
+              // that never started, which Claude Code reports as "The response
+              // stream was malformed". Close the open text block first, mirroring
+              // what the content path does to an open thinking block, so the
+              // blocks stay distinct and ordered.
+              if (!st.thinkOpen) {
+                closeText()
                 st.thinkIndex = openBlock({ type: "thinking", thinking: "", signature: "" })
                 st.thinkOpen = true
               }
