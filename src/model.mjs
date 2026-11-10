@@ -37,8 +37,10 @@ function resolveModel(requested) {
   // is what it maps to: an alias target, a catalog id, or the default.
   const name = resolves(full) ? full : bare
   const target = (name && config.modelAliases[name]) || (name && allowed.has(name) ? name : "") || dflt
-  const rest = config.fallbackModels.filter((m) => m !== target)
-  return { requested: (name && resolves(name) ? name : "") || bare || dflt, candidates: [target, ...rest] }
+  // One candidate, always: the model the caller chose is the model used. A
+  // failed model is surfaced as its own error (or retried on the same model) —
+  // never silently replaced. Same rule as 9Router.
+  return { requested: (name && resolves(name) ? name : "") || bare || dflt, candidates: [target] }
 }
 
 

@@ -221,15 +221,13 @@ describe("resolveModel", () => {
     const m = zp.config.fallbackModels[0]
     const { requested, candidates } = zp.resolveModel(m)
     assert.equal(requested, m)
-    assert.equal(candidates[0], m)
-    assert.ok(candidates.length > 1)
+    assert.deepEqual(candidates, [m], "the chosen model is the only candidate")
   })
 
   test("maps an unknown model to defaultModel", () => {
     const { requested, candidates } = zp.resolveModel("no-such-model-xyz")
     assert.equal(requested, "no-such-model-xyz")
-    assert.equal(candidates[0], DEFAULT_MODEL)
-    assert.ok(candidates.length > 1, "fallback chain includes other models")
+    assert.deepEqual(candidates, [DEFAULT_MODEL], "no chain — the default is the only candidate")
   })
 
   test("maps an empty model to defaultModel", () => {
@@ -788,44 +786,46 @@ describe("sync prunes unsupported models", () => {
   })
 })
 
-describe("fallback transparency", () => {
-  test("reply names the model that actually served it when it differs", async () => {
-    zp.saveConfig({ fallbackModels: ["big-pickle", "space-bunny-free"], defaultModel: "", autoSyncIntervalMs: 0, cacheMs: 0 })
+describe("the chosen model is the served model", () => {
+  // Same rule as 9Router: a model the caller selected is the only model ever
+  // called. A failure is surfaced as that model's failure — never masked by
+  // answering with a different one.
+  test("a failing model is never swapped for another", async () => {
+    zp.saveConfig({ fallbackModels: ["big-pickle", "space-bunny-free"], defaultModel: "", autoSyncIntervalMs: 0, cacheMs: 0, retriesPerModel: 0 })
+    const calls = []
     globalThis.fetch = routeFetch([
       [
         "/chat/completions",
         (u, opts) => {
           const sent = JSON.parse(opts.body)
-          if (sent.model === "big-pickle") {
-            return jsonResponse({ type: "error", error: { type: "FreeTierError", message: "free tier can only be used from within OpenCode" } }, 403)
-          }
-          return jsonResponse({ model: "space-bunny-free", choices: [{ message: { role: "assistant", content: "hi" } }] })
+          calls.push(sent.model)
+          return jsonResponse({ type: "error", error: { type: "FreeTierError", message: "free tier can only be used from within OpenCode" } }, 403)
         },
       ],
     ])
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    const data = JSON.parse(res.body)
-    assert.equal(data.model, "big-pickle", "client still sees the model it asked for")
-    assert.equal(data.zen_served_by, "space-bunny-free", "but knows who actually answered")
+    assert.equal(res.state.status, 403, "the chosen model's own verdict reaches the client")
+    assert.deepEqual(calls, ["big-pickle"], "no other model was ever called")
+    assert.equal(res.state.headers["x-zen-served-by"], undefined)
+    assert.equal(res.state.headers["x-zen-fallback"], undefined)
   })
 
-  test("no served_by field when the requested model answered", async () => {
+  test("the reply names the requested model", async () => {
     const m = zp.config.fallbackModels[0]
     globalThis.fetch = routeFetch([["/chat/completions", () => jsonResponse({ model: m, choices: [] })]])
     const req = mockReq({ _body: JSON.stringify({ model: m, messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
+    assert.equal(JSON.parse(res.body).model, m)
     assert.equal(JSON.parse(res.body).zen_served_by, undefined)
   })
 })
 
-describe("same-model retries (the chosen model is tried first)", () => {
-  // The user's chosen model must serve the request. Transient failures get
-  // retried against that same model; only when it really gives up does the
-  // chain fall back — and the final error still describes the chosen model.
+describe("same-model retries (the chosen model is the only model)", () => {
+  // Transient failures get retried against the chosen model. When it really
+  // gives up, its own error is returned — the chain never moves on.
   const base = { defaultModel: "", autoSyncIntervalMs: 0, cacheMs: 0, retriesPerModel: 2, retryBackoffMs: 1 }
 
   test("transient failures retry the chosen model and never call another", async () => {
@@ -850,7 +850,7 @@ describe("same-model retries (the chosen model is tried first)", () => {
     assert.equal(res.state.headers["x-zen-served-by"], undefined, "no fallback happened")
   })
 
-  test("retries exhausted → chain falls back once", async () => {
+  test("retries exhausted → the chosen model's error is returned, no swap", async () => {
     zp.saveConfig({ ...base, fallbackModels: ["big-pickle", "space-bunny-free"] })
     const calls = []
     globalThis.fetch = routeFetch([
@@ -867,14 +867,13 @@ describe("same-model retries (the chosen model is tried first)", () => {
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, ["big-pickle", "big-pickle", "big-pickle", "space-bunny-free"], "1 + 2 retries, then one fallback")
-    assert.equal(res.state.headers["x-zen-served-by"], "space-bunny-free")
-    assert.equal(res.state.headers["x-zen-fallback"], "true")
-    assert.equal(JSON.parse(res.body).zen_served_by, "space-bunny-free")
+    assert.equal(res.state.status, 502, "the chosen model's verdict, not another model's success")
+    assert.deepEqual(calls, ["big-pickle", "big-pickle", "big-pickle"], "1 + 2 retries, then stop")
+    assert.equal(res.state.headers["x-zen-served-by"], undefined)
+    assert.equal(JSON.parse(res.body).zen_served_by, undefined)
   })
 
-  test("deterministic gate failures skip same-model retries but still fall back", async () => {
+  test("deterministic gate failures skip same-model retries and never swap", async () => {
     zp.saveConfig({ ...base, fallbackModels: ["big-pickle", "space-bunny-free"] })
     const calls = []
     globalThis.fetch = routeFetch([
@@ -893,11 +892,11 @@ describe("same-model retries (the chosen model is tried first)", () => {
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, ["big-pickle", "space-bunny-free"], "retrying a gate 403 would just waste time")
+    assert.equal(res.state.status, 403)
+    assert.deepEqual(calls, ["big-pickle"], "retrying a gate 403 would just waste time")
   })
 
-  test("retriesPerModel: 0 disables same-model retries", async () => {
+  test("retriesPerModel: 0 disables same-model retries and never swaps", async () => {
     zp.saveConfig({ ...base, retriesPerModel: 0, fallbackModels: ["big-pickle", "space-bunny-free"] })
     const calls = []
     globalThis.fetch = routeFetch([
@@ -914,8 +913,8 @@ describe("same-model retries (the chosen model is tried first)", () => {
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, ["big-pickle", "space-bunny-free"])
+    assert.equal(res.state.status, 502)
+    assert.deepEqual(calls, ["big-pickle"])
   })
 
   test("when everything fails, the error is the chosen model's, not the chain tail's", async () => {
@@ -1857,7 +1856,7 @@ describe("handleChat", () => {
     assert.match(res.body, /bad request/)
   })
 
-  test("falls back to next candidate when a 400 says the model is unavailable", async () => {
+  test("a 400 'model is unavailable' surfaces as-is, never rolls to another model", async () => {
     zp.saveConfig({ retriesPerModel: 0 })
     const [m1, m2] = zp.config.fallbackModels
     let calls = []
@@ -1879,8 +1878,8 @@ describe("handleChat", () => {
     const req = mockReq({ _body: JSON.stringify({ model: m1, messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, [m1, m2], "dead default model must roll to the next candidate")
+    assert.equal(res.state.status, 400)
+    assert.deepEqual(calls, [m1], "the caller's model is never swapped")
   })
 
   test("401 from upstream propagates as 401", async () => {
@@ -3613,17 +3612,16 @@ describe("Anthropic Messages API layer", () => {
     assert.equal(body.zen_served_by, undefined)
   })
 
-  test("streaming fallback exposes the serving model in headers", async () => {
+  test("a streaming failure surfaces as an error, never as another model's stream", async () => {
     zp.saveConfig({ defaultModel: "", autoSyncIntervalMs: 0, cacheMs: 0, retriesPerModel: 0, fallbackModels: ["big-pickle", "space-bunny-free"] })
+    const calls = []
     globalThis.fetch = routeFetch([
       [
         "/chat/completions",
         (u, opts) => {
           const sent = JSON.parse(opts.body)
-          if (sent.model === "big-pickle") {
-            return jsonResponse({ type: "error", error: { type: "FreeTierError", message: "free tier can only be used within OpenCode" } }, 403)
-          }
-          return sseResponse(["hel", "lo"], "upstream-model")
+          calls.push(sent.model)
+          return jsonResponse({ type: "error", error: { type: "FreeTierError", message: "free tier can only be used within OpenCode" } }, 403)
         },
       ],
     ])
@@ -3631,11 +3629,10 @@ describe("Anthropic Messages API layer", () => {
     const res = mockRes()
     await zp.router(r, res)
     await res.done
-    assert.equal(res.state.status, 200)
-    assert.equal(res.state.headers["x-zen-served-by"], "space-bunny-free")
-    assert.equal(res.state.headers["x-zen-fallback"], "true")
-    assert.match(res.body, /event: message_start/)
-    assert.match(res.body, /"model":"big-pickle"/, "client's model name preserved in the stream")
+    assert.equal(res.state.status, 403)
+    assert.deepEqual(calls, ["big-pickle"], "the chosen model is the only one called")
+    assert.equal(res.state.headers["x-zen-served-by"], undefined)
+    assert.equal(res.state.headers["x-zen-fallback"], undefined)
   })
 
   test("the manifest rides in full ahead of the caller's tools", () => {
@@ -5117,7 +5114,7 @@ describe("upstream error bodies that cannot be parsed (measured: text/plain 4xx 
     assert.equal(JSON.parse(res.body).error.type, "invalid_request_error")
   })
 
-  test("text 5xx keeps walking the chain (status alone is enough)", async () => {
+  test("text 5xx surfaces the chosen model's error, no swap", async () => {
     const calls = []
     globalThis.fetch = routeFetch([
       [
@@ -5133,9 +5130,9 @@ describe("upstream error bodies that cannot be parsed (measured: text/plain 4xx 
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, ["big-pickle", "space-bunny-free"])
-    assert.equal(res.state.headers["x-zen-served-by"], "space-bunny-free")
+    assert.equal(res.state.status, 500)
+    assert.deepEqual(calls, ["big-pickle"], "the caller's model is never swapped")
+    assert.equal(res.state.headers["x-zen-served-by"], undefined)
   })
 })
 
@@ -5158,7 +5155,7 @@ describe("a reply that dies in flight (measured: collect failures used to 502 wi
       { status: 200, headers: { "content-type": "text/event-stream" } },
     )
 
-  test("mid-stream error chunk falls through to the next model", async () => {
+  test("mid-stream error chunk surfaces the real message, no swap", async () => {
     const calls = []
     globalThis.fetch = routeFetch([
       [
@@ -5174,9 +5171,9 @@ describe("a reply that dies in flight (measured: collect failures used to 502 wi
     const req = mockReq({ _body: JSON.stringify({ model: "big-pickle", messages: [] }) })
     const res = mockRes()
     await zp.handleChat(req, res)
-    assert.equal(res.state.status, 200)
-    assert.deepEqual(calls, ["big-pickle", "space-bunny-free"])
-    assert.equal(res.state.headers["x-zen-served-by"], "space-bunny-free")
+    assert.equal(res.state.status, 502)
+    assert.deepEqual(calls, ["big-pickle"], "the caller's model is never swapped")
+    assert.equal(JSON.parse(res.body).error.message, "midstream doom")
   })
 
   test("with no fallback left the real message reaches the client", async () => {

@@ -235,9 +235,10 @@ The one 429 that is never reported is `exhaustedFreeVerdict()`: that is the
 caller's own spent allowance, a verdict on the identity, and restarting a WARP
 container would not fix it.
 
-Then the existing ladder runs: same-model retries (`retriesPerModel`, default 2),
-then BYOK escalation for a genuinely spent allowance, then the next candidate
-model. A 429 that survives all of that surfaces as 429 to the caller.
+Then the ladder runs: same-model retries (`retriesPerModel`, default 2) and BYOK
+escalation for a genuinely spent allowance. There is no model fallback — the
+model the caller selected is the only model ever called, so a 429 that survives
+surfaces as 429 to the caller, for that model. Same rule as 9Router.
 
 Why both: rotating only the id rides the same socket; rotating only the socket
 keeps the same identity. Both are needed, and neither is sufficient on its own

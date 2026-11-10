@@ -246,7 +246,6 @@ function chatToAnthropic(content, requested, servedBy, pin = null) {
     stop_reason: stop === "tool_use" && !blocks.some((b) => b.type === "tool_use") ? "end_turn" : stop,
     stop_sequence: null,
     usage: { input_tokens: u.prompt_tokens ?? 0, output_tokens: u.completion_tokens ?? 0 },
-    ...(servedBy && servedBy !== requested ? { zen_served_by: servedBy } : {}),
   }
 }
 

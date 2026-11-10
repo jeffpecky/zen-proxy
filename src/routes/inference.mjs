@@ -62,9 +62,6 @@ async function handleMessages(req, res) {
 
   let lastErr = null
   let lastStatus = 502
-  let firstErr = null
-  let firstStatus = 0
-  let used = requested
   // The model the client chose is tried first; transient failures are retried
   // against that same model before the chain moves on.
   const retries = config.retriesPerModel > 0 ? Math.floor(config.retriesPerModel) : 0
@@ -85,8 +82,6 @@ async function handleMessages(req, res) {
     // the reply filter that keeps only the pinned call must be off for it —
     // otherwise a legitimate call is stripped and the caller sees an empty turn.
     pin = forceAutoToolChoice(model) ? null : pinned
-    const chosen = model === candidates[0]
-    used = model
     const format = modelFormat(model)
     // Upstream only ever sees streams (see collectChatCompletion); whether the
     // client asked for one decides how the reply is shaped, not what is sent.
@@ -139,7 +134,7 @@ async function handleMessages(req, res) {
           res.on("finish", () => {
             // A relay that died mid-reply (in-band `error` event) is recorded as
             // the failure it was, not as a clean 200 (see markStreamFailure).
-            recordReq(req, `${requested}→${model}`, Date.now() - start, res.streamFailure ? 502 : 200)
+            recordReq(req, requested, Date.now() - start, res.streamFailure ? 502 : 200)
             recordObserved(model, !res.streamFailure)
           })
           return
@@ -147,12 +142,8 @@ async function handleMessages(req, res) {
         try {
           const content = format === "responses" ? await collectResponses(upstreamRes) : await collectChatCompletion(upstreamRes)
           const shaped = stripUnpinnedCalls(stripToolCalls(format === "responses" ? responsesToChat(content, requested, model) : content, bridged), pin, keepable)
-          recordReq(req, `${requested}→${model}`, Date.now() - start, 200)
+          recordReq(req, requested, Date.now() - start, 200)
           recordObserved(model, true)
-          if (model !== requested) {
-            res.setHeader?.("x-zen-served-by", model)
-            res.setHeader?.("x-zen-fallback", "true")
-          }
           return json(res, 200, chatToAnthropic(shaped, requested, model, pin))
         } catch (err) {
           // Upstream said OK but the reply never arrived whole (a mid-stream
@@ -246,23 +237,17 @@ async function handleMessages(req, res) {
       }
       // A deterministic client-visible error (bad request, auth, …): report it
       // as-is rather than masking it with the rest of the chain.
-      recordReq(req, `${requested}→${used}`, Date.now() - start, lastStatus)
+      recordReq(req, requested, Date.now() - start, lastStatus)
       const e = anthropicError(lastStatus, lastErr)
       res.writeHead(e.status, { "content-type": "application/json" })
       res.end(JSON.stringify(e.body))
       return
     }
-    if (chosen && firstErr == null) {
-      firstErr = lastErr
-      firstStatus = lastStatus
-    }
   }
 
-  // Every candidate failed. Surface the error from the model the client asked
-  // for — the tail of the chain is an implementation detail and used to leak
-  // unrelated failures (e.g. a retired model's 410 "deprecated").
-  const finalErr = firstErr ?? lastErr
-  const finalStatus = firstErr ? firstStatus : lastStatus
+  // The only model failed. Surface its own error, never another model's.
+  const finalErr = lastErr
+  const finalStatus = lastStatus
   recordReq(req, requested, Date.now() - start, finalStatus)
   const e = anthropicError(finalStatus, finalErr ?? { error: { type: "api_error", message: "all free models are unavailable" } })
   res.writeHead(e.status, { "content-type": "application/json" })
@@ -318,9 +303,6 @@ async function handleChat(req, res, responsesRoute = false) {
   let rotated429 = false
   let lastErr = null
   let lastStatus = 502
-  let firstErr = null
-  let firstStatus = 0
-  let used = requested
   // The model the client chose is tried first; transient failures are retried
   // against that same model before the chain moves on.
   const retries = config.retriesPerModel > 0 ? Math.floor(config.retriesPerModel) : 0
@@ -370,8 +352,6 @@ async function handleChat(req, res, responsesRoute = false) {
     // the reply filter that keeps only the pinned call must be off for it —
     // otherwise a legitimate call is stripped and the caller sees an empty turn.
     pin = forceAutoToolChoice(model) ? null : pinned
-    const chosen = model === candidates[0]
-    used = model
     const format = modelFormat(model)
     // Streams upstream regardless of what the client asked for — see
     // collectChatCompletion — and the collector puts the shape back.
@@ -433,10 +413,6 @@ async function handleChat(req, res, responsesRoute = false) {
 
       if (upstreamRes.ok) {
         if (isStream) {
-          if (model !== requested) {
-            res.setHeader?.("x-zen-served-by", model)
-            res.setHeader?.("x-zen-fallback", "true")
-          }
           // A Responses-shaped request gets a Responses-shaped stream, whichever
           // endpoint family upstream actually served it on.
           // Fire-and-forget relays sink their promises: the pumps own every
@@ -451,18 +427,14 @@ async function handleChat(req, res, responsesRoute = false) {
           } else {
             relayStream(req, res, upstreamRes, requested, bridged, pin, keepable).catch(() => {})
           }
-          res.on("finish", () => { recordReq(req, `${requested}→${model}`, Date.now() - start, res.streamFailure ? 502 : 200); recordObserved(model, !res.streamFailure) })
+          res.on("finish", () => { recordReq(req, requested, Date.now() - start, res.streamFailure ? 502 : 200); recordObserved(model, !res.streamFailure) })
           return
         }
         try {
           const content = format === "responses" ? await collectResponses(upstreamRes) : await collectChatCompletion(upstreamRes)
           if (format === "responses") {
-            recordReq(req, `${requested}→${model}`, Date.now() - start, 200)
+            recordReq(req, requested, Date.now() - start, 200)
             recordObserved(model, true)
-            if (model !== requested) {
-              res.setHeader?.("x-zen-served-by", model)
-              res.setHeader?.("x-zen-fallback", "true")
-            }
             // The reply answers in the dialect the request arrived in. A
             // Responses request keeps the upstream object whole — a chat
             // round-trip would rebuild it lossily — and only gets the model
@@ -472,15 +444,9 @@ async function handleChat(req, res, responsesRoute = false) {
               if (pin) filterResponsesOutput(content, (i) => i?.name === pin)
               else if (keepable) filterResponsesOutput(content, (i) => !!keepable(i?.name))
               else if (bridged) filterResponsesOutput(content, null)
-              if (model !== requested) content.zen_served_by = model
               return json(res, 200, content)
             }
             return json(res, 200, stripUnpinnedCalls(stripToolCalls(responsesToChat(content, requested, model), bridged), pin, keepable))
-          }
-          if (model !== requested) {
-            // Make the fallback visible to any client, not just JSON readers.
-            res.setHeader?.("x-zen-served-by", model)
-            res.setHeader?.("x-zen-fallback", "true")
           }
           const shaped = stripUnpinnedCalls(stripToolCalls(content, bridged), pin, keepable)
           if (responsesRequestShape) {
@@ -488,9 +454,8 @@ async function handleChat(req, res, responsesRoute = false) {
           }
           if (shaped && typeof shaped === "object") {
             shaped.model = requested
-            if (model !== requested) shaped.zen_served_by = model
           }
-          recordReq(req, `${requested}→${model}`, Date.now() - start, 200)
+          recordReq(req, requested, Date.now() - start, 200)
           recordObserved(model, true)
           return json(res, 200, shaped)
         } catch (err) {
@@ -583,29 +548,20 @@ async function handleChat(req, res, responsesRoute = false) {
       }
       // A deterministic client-visible error (bad request, auth, …): report it
       // as-is rather than masking it with the rest of the chain.
-      recordReq(req, `${requested}→${used}`, Date.now() - start, lastStatus)
+      recordReq(req, requested, Date.now() - start, lastStatus)
       res.writeHead(lastStatus, { "content-type": "application/json" })
       res.end(JSON.stringify(lastErr))
       return
     }
-    if (chosen && firstErr == null) {
-      firstErr = lastErr
-      firstStatus = lastStatus
-    }
   }
 
-  // Every candidate failed. Surface the error from the model the client asked
-  // for — the tail of the chain is an implementation detail and used to leak
-  // unrelated failures (e.g. a retired model's 410 "deprecated").
-  const finalStatus = firstErr ? firstStatus : lastStatus
-  const finalErr = firstErr ?? lastErr
-  // Nothing served this request, so the feed names no server — the last model
-  // tried is an implementation detail and used to read as "another model
-  // answered" while the error shown actually came from the requested one.
+  // The only model failed. Surface its own error, never another model's.
+  const finalStatus = lastStatus
+  const finalErr = lastErr
   recordReq(req, requested, Date.now() - start, finalStatus)
   res.writeHead(finalStatus, { "content-type": "application/json" })
   res.end(
-    JSON.stringify(finalErr ?? { error: { type: "free_usage_limit_error", message: "all free models are rate-limited" } }),
+    JSON.stringify(finalErr ?? { error: { type: "free_usage_limit_error", message: "the requested model is unavailable" } }),
   )
 }
 

@@ -472,7 +472,7 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
           </div>
         </div>
       </div>
-      <label>Fallback models (json array — tried in order on 429/5xx)</label>
+      <label>Models offered by this proxy (json array — the model a caller picks is the model served)</label>
       <textarea id="cfgFallback"></textarea>
       <label>Model aliases (json map — e.g. {"gpt-4o":"space-bunny-free"})</label>
       <textarea id="cfgAliases"></textarea>
@@ -643,7 +643,7 @@ function renderModels(st) {
   const upstreamIds = ((st && st.models && st.models.served) || []).map((m) => (typeof m === "string" ? m : m.id))
   const list = [...new Set([...upstreamIds, ...config.fallbackModels, ...Object.keys(config.modelAliases)])]
   const unconfigured = upstreamIds.filter((m) => !config.fallbackModels.includes(m) && !config.modelAliases[m])
-  $("modelCount").textContent = list.length + " available" + (unconfigured.length ? ` · ${unconfigured.length} not in fallback` : "")
+  $("modelCount").textContent = list.length + " available" + (unconfigured.length ? ` · ${unconfigured.length} not offered` : "")
   if (st && st.sync) renderSync(st.sync)
   if (!list.length) { tb.innerHTML = '<tr><td colspan="4" class="empty">no models available right now.</td></tr>'; return }
   tb.innerHTML = list.map((m) => {
@@ -657,7 +657,7 @@ function renderModels(st) {
   const isDefault = m === config.defaultModel
   const isConfigured = config.fallbackModels.includes(m) || !!config.modelAliases[m]
   const notInFallback = !config.fallbackModels.includes(m) && !config.modelAliases[m]
-  const notCfgBadge = notInFallback ? `<span class="badge mut" style="margin-left:6px" tabindex="0" data-tip="${escapeAttr(TIP.notconfigured)}">not in fallback</span>` : ""
+  const notCfgBadge = notInFallback ? `<span class="badge mut" style="margin-left:6px" tabindex="0" data-tip="${escapeAttr(TIP.notconfigured)}">not offered</span>` : ""
   const addBtn = notInFallback ? `<button onclick='addModel(${jsStr(m)})'>+ add</button>` : ""
   return `<tr${notInFallback ? ' style="opacity:.65"' : ""}>
       <td class="mono">${display}${msBadge}${fmtBadge}${notCfgBadge}</td>

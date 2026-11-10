@@ -10,9 +10,6 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
     "content-type": "text/event-stream",
     "cache-control": "no-cache",
     connection: "keep-alive",
-    // Streaming responses get no JSON body a client could inspect, so the
-    // serving model is exposed as headers instead.
-    ...(servedBy && servedBy !== requested ? { "x-zen-served-by": servedBy, "x-zen-fallback": "true" } : {}),
   })
   const id = `msg_${randomBytes(12).toString("hex")}`
   const emit = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)

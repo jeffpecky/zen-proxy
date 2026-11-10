@@ -121,7 +121,6 @@ function responsesToChat(data, requested, servedBy) {
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model: requested,
-    ...(servedBy && servedBy !== requested ? { zen_served_by: servedBy } : {}),
     choices: [
       {
         index: 0,
@@ -350,7 +349,6 @@ function chatToResponses(content, requested, servedBy) {
       output_tokens: u.completion_tokens ?? 0,
       total_tokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
     },
-    ...(servedBy && servedBy !== requested ? { zen_served_by: servedBy } : {}),
   }
 }
 
