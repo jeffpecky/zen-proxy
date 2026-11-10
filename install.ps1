@@ -118,14 +118,32 @@ Set-Content -Path (Join-Path $BinDir "zen-proxy.cmd") -Value @"
 node "$InstallDir\zen-proxy.mjs" %*
 "@
 
-foreach ($shim in @("claude-zen.ps1", "claude-zen.cmd")) {
-    $src = Join-Path $InstallDir "bin\$shim"
-    if (Test-Path $src) { Copy-Item $src (Join-Path $BinDir $shim) -Force }
+# Pointer shims, not copies. install.sh symlinks the launcher, so it always
+# resolves beside the real code; Windows cannot symlink without admin, and a
+# COPIED .ps1 derived its install root from ~/.local/bin and could not find
+# zen-proxy.mjs — `zen-claude` was dead on every real install. A shim that names
+# the install dir keeps one source of truth and no copy to drift.
+$launcher = Join-Path $InstallDir "bin\claude-zen.ps1"
+if (Test-Path $launcher) {
+    $shim = @"
+@echo off
+REM zen-claude for Windows: shim so the command works from cmd and PowerShell.
+setlocal
+REM Prefer PowerShell 7 when installed. The .ps1 runs on 5.1 too, so this is an
+REM upgrade (faster startup, real modules) and not a requirement.
+set "PS=powershell"
+where pwsh >nul 2>nul && set "PS=pwsh"
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "$launcher" %*
+exit /b %ERRORLEVEL%
+"@
+    # The command is zen-claude; the script is claude-zen.ps1. Provide both names.
+    foreach ($name in @("claude-zen.cmd", "zen-claude.cmd")) {
+        Set-Content -Path (Join-Path $BinDir $name) -Value $shim
+    }
 }
-# The command is zen-claude; the script is claude-zen.ps1. Provide both names.
-if (Test-Path (Join-Path $BinDir "claude-zen.cmd")) {
-    Copy-Item (Join-Path $BinDir "claude-zen.cmd") (Join-Path $BinDir "zen-claude.cmd") -Force
-}
+# Older installs copied the .ps1 here. It is stale the moment the install dir
+# changes and it shadows nothing — remove it so the shim above is the only path.
+Remove-Item (Join-Path $BinDir "claude-zen.ps1") -Force -ErrorAction SilentlyContinue
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $userPath) { $userPath = "" }

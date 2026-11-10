@@ -118,6 +118,16 @@ describe("launcher settings", () => {
     assert.match(ps, /zen-claude\.cmd/, "install.ps1 provides zen-claude.cmd")
   })
 
+  test("install.ps1 writes a pointer shim, never a copy of the launcher", () => {
+    // A copied .ps1 in ~/.local/bin derived its root from there and could not
+    // find zen-proxy.mjs, so `zen-claude` failed on every real install. The
+    // shim must name the install dir, and a stale copy must be removed.
+    const ps = fs.readFileSync(path.join(REPO, "install.ps1"), "utf8")
+    assert.doesNotMatch(ps, /Copy-Item.*claude-zen/, "no copy of the launcher into the bin dir")
+    assert.match(ps, /-File "\$launcher"/, "the shim runs the launcher in the install dir")
+    assert.match(ps, /Remove-Item \(Join-Path \$BinDir "claude-zen\.ps1"\)/, "a stale copy is cleaned up")
+  })
+
   test("install.sh tells the user how to fix a stale PATH", () => {
     // The common post-install failure is a shell that was already open, so its
     // PATH predates ~/.local/bin.
