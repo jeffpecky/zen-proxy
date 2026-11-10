@@ -29,15 +29,24 @@ zen-claude: Claude Code is not installed.
 }
 
 # ---- 2. Locate the proxy and its config -----------------------------------
+# install.ps1 COPIES this file into ~/.local/bin (unlike install.sh, which
+# symlinks and lets the shell launcher resolve the link), so $root above is
+# ~/.local there and holds no zen-proxy.mjs. Fall back to the installer's own
+# locations: an explicit ZEN_PROXY_DIR, then the default install dir.
+$roots = @($root, (Split-Path $root -Parent))
+if ($env:ZEN_PROXY_DIR) { $roots += $env:ZEN_PROXY_DIR }
+if ($HOME) { $roots += (Join-Path $HOME ".zen-proxy") }
 $main = $null
-foreach ($c in @((Join-Path $root "zen-proxy.mjs"), (Join-Path (Split-Path $root -Parent) "zen-proxy.mjs"))) {
+foreach ($r in $roots) {
+    $c = Join-Path $r "zen-proxy.mjs"
     if (Test-Path $c) { $main = $c; break }
 }
 if (-not $main) { Fail "zen-claude: could not find zen-proxy.mjs" }
 
 $config = $env:ZEN_PROXY_CONFIG
 if (-not $config) {
-    foreach ($c in @((Join-Path $root "zen-proxy.json"), (Join-Path (Split-Path $root -Parent) "zen-proxy.json"))) {
+    foreach ($r in $roots) {
+        $c = Join-Path $r "zen-proxy.json"
         if (Test-Path $c) { $config = $c; break }
     }
 }
@@ -114,13 +123,19 @@ if (-not (Test-ZenProxy)) {
 # ---- 4. Build settings that point at this proxy ---------------------------
 $settings = Join-Path $env:TEMP ("zen-claude-settings." + [guid]::NewGuid().ToString() + ".json")
 $maker = Join-Path $here "make-settings.mjs"
-if (-not (Test-Path $maker)) { $maker = Join-Path $root "bin\make-settings.mjs" }
+if (-not (Test-Path $maker)) {
+    foreach ($r in $roots) {
+        $c = Join-Path $r "bin\make-settings.mjs"
+        if (Test-Path $c) { $maker = $c; break }
+    }
+}
 
 # A first boot creates the config beside zen-proxy.mjs and mints the key into
 # it, so look again now: a launcher that found nothing before starting the proxy
 # would otherwise hand make-settings an empty path and no credential.
 if (-not $config) {
-    foreach ($c in @((Join-Path $root "zen-proxy.json"), (Join-Path (Split-Path $root -Parent) "zen-proxy.json"))) {
+    foreach ($r in $roots) {
+        $c = Join-Path $r "zen-proxy.json"
         if (Test-Path $c) { $config = $c; break }
     }
 }

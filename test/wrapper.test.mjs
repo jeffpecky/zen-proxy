@@ -322,6 +322,36 @@ describe("windows launcher (powershell)", { skip: !isWindows && "powershell laun
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("finds the proxy when the launcher was COPIED into a bin dir", () => {
+    // install.ps1 copies claude-zen.ps1 to ~/.local/bin while the proxy lives in
+    // ~/.zen-proxy, so $PSScriptRoot/.. holds no zen-proxy.mjs. The launcher must
+    // fall back to the install dir instead of dying with "could not find
+    // zen-proxy.mjs" — the exact failure seen on a real install.
+    const port = 45703
+    const dir = stageWin(port)
+    const install = path.join(dir, "install")
+    try {
+      fs.mkdirSync(install, { recursive: true })
+      for (const f of ["zen-proxy.mjs", "models.json", "agent-tools.json", "zen-proxy.json"]) {
+        fs.renameSync(path.join(dir, f), path.join(install, f))
+      }
+      fs.renameSync(path.join(dir, "src"), path.join(install, "src"))
+      assert.ok(!fs.existsSync(path.join(dir, "zen-proxy.mjs")), "precondition: nothing beside the launcher")
+      const r = spawnSync(
+        "powershell",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(dir, "bin", "claude-zen.ps1"), "-p", "hi"],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${path.join(dir, "bin")};${process.env.PATH ?? ""}`, ZEN_PROXY_DIR: install },
+        },
+      )
+      assert.doesNotMatch(`${r.stderr ?? ""}`, /could not find zen-proxy\.mjs/, "the copy layout must resolve")
+      assert.match(`${r.stdout ?? ""}`, /FAKE-CLAUDE-OK/, `claude launched; stderr=${r.stderr}`)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("README badges", () => {
