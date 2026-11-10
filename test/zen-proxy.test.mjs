@@ -2566,9 +2566,12 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
     )
   })
 
-  test("the caller's own spent allowance is not reported to the relay", async () => {
-    // "Free usage limit reached" is a quota verdict on the identity, not a
-    // throttled egress; restarting a relay container would not fix it.
+  test("a FreeUsageLimitError through a relay IS reported (it is the throttle shape)", async () => {
+    // On the free lane "Free usage limit reached" is the ordinary body of an
+    // egress throttle, not proof the identity is spent — measured against a
+    // live relay whose own log then cooled the lane. Suppressing it meant a
+    // drained lane stayed pinned forever because nothing was ever reported.
+    // Only the relay can tell the two apart, by rotating and re-testing.
     zp.saveConfig({
       retriesPerModel: 0,
       proxyUrl: "http://c-agent1:s3cret@10.0.0.5:3000",
@@ -2588,7 +2591,8 @@ console.log(JSON.stringify({ proxyUrl: config.proxyUrl }))`
       )
     }
     await zp.handleChat(mockReq({ _body: JSON.stringify({ model: m, messages: [] }) }), mockRes())
-    assert.deepEqual(posted, [], "a spent allowance must not condemn an egress")
+    assert.equal(posted.length, 1, "the relay must learn about a throttle it can rotate away from")
+    assert.equal(posted[0].status, 429)
   })
 
   test("no report is sent when the token is unset or the proxy is off", async () => {

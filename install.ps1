@@ -47,7 +47,17 @@ if (Test-Path $ConfigPath) {
 
 if ($LocalSrc) {
   if (-not (Test-Path $LocalSrc)) { Die "Local source not found: $LocalSrc" }
-  Copy-Item -Path (Join-Path $LocalSrc "*") -Destination $InstallDir -Recurse -Force
+  # Replace, don't merge: a merge leaves files the source no longer ships, and
+  # the install then looks updated while still running old code. Keep
+  # node_modules (npm ci below owns it) and the config above (.git is never
+  # copied, so an install dir cannot drift into a second checkout).
+  $Keep = @("node_modules", "zen-proxy.json")
+  Get-ChildItem $InstallDir -Force |
+    Where-Object { $Keep -notcontains $_.Name } |
+    Remove-Item -Recurse -Force
+  Get-ChildItem (Join-Path $LocalSrc "*") -Force |
+    Where-Object { $_.Name -ne ".git" } |
+    Copy-Item -Destination $InstallDir -Recurse -Force
   Info "Copied from local source: $LocalSrc"
 }
 else {

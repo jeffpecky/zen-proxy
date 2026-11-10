@@ -181,12 +181,14 @@ async function handleMessages(req, res) {
           rotated429 = true
           // One report per client request, not per attempt: the retry ladder
           // can burn a dozen 429s for one call, and the relay only needs to
-          // learn that this egress is throttled once. Not the caller's own
-          // spent allowance though — that is a quota verdict on the identity,
-          // and restarting the relay's container would not fix it.
-          if (!exhaustedFreeVerdict(429, lastErr)) {
-            reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
-          }
+          // learn that this egress is throttled once. Report every verdict
+          // including "Free usage limit reached": on this lane that is the
+          // ordinary shape of an egress throttle, and only the relay can tell
+          // a spent bucket from a drained lane by rotating and re-testing.
+          // reportRelay() is itself a no-op unless the egress is an http(s)
+          // relay, so a socks egress (one fixed exit, nothing to rotate) still
+          // reports nothing.
+          reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
           log(
             config.proxyUrl
               ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
@@ -488,12 +490,14 @@ async function handleChat(req, res, responsesRoute = false) {
           rotated429 = true
           // One report per client request, not per attempt: the retry ladder
           // can burn a dozen 429s for one call, and the relay only needs to
-          // learn that this egress is throttled once. Not the caller's own
-          // spent allowance though — that is a quota verdict on the identity,
-          // and restarting the relay's container would not fix it.
-          if (!exhaustedFreeVerdict(429, lastErr)) {
-            reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
-          }
+          // learn that this egress is throttled once. Report every verdict
+          // including "Free usage limit reached": on this lane that is the
+          // ordinary shape of an egress throttle, and only the relay can tell
+          // a spent bucket from a drained lane by rotating and re-testing.
+          // reportRelay() is itself a no-op unless the egress is an http(s)
+          // relay, so a socks egress (one fixed exit, nothing to rotate) still
+          // reports nothing.
+          reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
           log(
             config.proxyUrl
               ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
