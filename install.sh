@@ -77,6 +77,10 @@ info "Installing zen-proxy to $INSTALL_DIR"
 
 # Preserve an existing config across the wipe/copy below.
 CFG_BAK="$(mktemp)"
+# A die (bad download, missing source) would otherwise leak the tarball dir and
+# config backup. Guarded ifs, not `rm -rf "${VAR:-}"`: the shell may export
+# TMP=/tmp (Git Bash), and an empty guard that still rm's would erase it.
+trap 'if [ -n "${ZP_TMPD:-}" ]; then rm -rf "$ZP_TMPD"; fi; if [ -n "${CFG_BAK:-}" ]; then rm -f "$CFG_BAK"; fi' EXIT
 if [ -f "$INSTALL_DIR/zen-proxy.json" ]; then
   cp "$INSTALL_DIR/zen-proxy.json" "$CFG_BAK"
 fi
@@ -97,12 +101,12 @@ if [ -n "$LOCAL_SRC" ]; then
 else
   TARBALL="https://codeload.github.com/$REPO/tar.gz/refs/heads/main"
   info "Downloading $TARBALL …"
-  TMP="$(mktemp -d)"
-  curl -fsSL "$TARBALL" -o "$TMP/repo.tar.gz"
-  tar -xzf "$TMP/repo.tar.gz" -C "$TMP"
+  ZP_TMPD="$(mktemp -d)"
+  curl -fsSL "$TARBALL" -o "$ZP_TMPD/repo.tar.gz"
+  tar -xzf "$ZP_TMPD/repo.tar.gz" -C "$ZP_TMPD"
   rm -rf "$INSTALL_DIR"/*
-  cp -r "$TMP"/*/. "$INSTALL_DIR/"
-  rm -rf "$TMP"
+  cp -r "$ZP_TMPD"/*/. "$INSTALL_DIR/"
+  rm -rf "$ZP_TMPD"
   info "Downloaded and extracted $REPO"
 fi
 

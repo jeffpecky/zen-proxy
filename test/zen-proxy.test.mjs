@@ -11,6 +11,17 @@ import { createHash } from "node:crypto"
 
 const isWindows = process.platform === "win32"
 
+// Every mkdtemp in this file registers here and is removed once after all
+// tests. Used to leak ~500 zp-install-* dirs per full run — and, worse, the
+// installer tests ran with a temp HOME that pwsh ignored, so they wrote real
+// shims into the operator's ~/.local/bin pointing at the throwaway dir.
+const tmpDirs = []
+function makeTmp(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  tmpDirs.push(dir)
+  return dir
+}
+
 // Must be set before importing the module (CONFIG_PATH is computed at load).
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-proxy-test-"))
 process.env.ZEN_PROXY_CONFIG = path.join(tmpDir, "zen-proxy.json")
@@ -39,6 +50,7 @@ zp.setTlsSessionOverride((url, init) => globalThis.fetch(url, init))
 after(() => {
   globalThis.fetch = originalFetch
   fs.rmSync(tmpDir, { recursive: true, force: true })
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true })
 })
 
 const MODEL_ID_RE = /^[A-Za-z0-9._:@+/%-]+$/
@@ -4014,6 +4026,15 @@ describe("free tier gate on the chat path", () => {
 })
 
 describe("install.sh config preservation", () => {
+  // `bash` on Windows resolves to the WSL bash.exe, which cannot see `C:/...`
+  // paths (they need /mnt/c). Prefer Git Bash when present; skip when neither.
+  let bashCmd = "bash"
+  let bashAvailable = true
+  if (isWindows) {
+    const gitBash = "C:\\Program Files\\Git\\bin\\bash.exe"
+    bashCmd = fs.existsSync(gitBash) ? gitBash : "bash"
+    bashAvailable = fs.existsSync(gitBash)
+  }
   function runInstall(tmp, destPort) {
     const env = {
       ...process.env,
@@ -4022,12 +4043,15 @@ describe("install.sh config preservation", () => {
       ZEN_PROXY_PORT: String(destPort),
     }
     fs.mkdirSync(env.HOME, { recursive: true })
-    execFileSync("bash", ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
+    execFileSync(bashCmd, ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
     return env
   }
 
-  test("fresh install creates a default config", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zp-install-"))
+  test(
+    "fresh install creates a default config",
+    { skip: bashAvailable ? false : "no Git Bash (WSL bash cannot test this)" },
+    () => {
+    const tmp = makeTmp("zp-install-")
     const src = path.join(tmp, "src")
     fs.mkdirSync(src, { recursive: true })
     fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")
@@ -4035,10 +4059,14 @@ describe("install.sh config preservation", () => {
     const cfg = JSON.parse(fs.readFileSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.json"), "utf8"))
     assert.equal(cfg.port, 8899)
     assert.ok(fs.existsSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.mjs")))
-  })
+  },
+  )
 
-  test("reinstall preserves an existing user config", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zp-install-"))
+  test(
+    "reinstall preserves an existing user config",
+    { skip: bashAvailable ? false : "no Git Bash (WSL bash cannot test this)" },
+    () => {
+    const tmp = makeTmp("zp-install-")
     const src = path.join(tmp, "src")
     fs.mkdirSync(src, { recursive: true })
     fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")
@@ -4046,20 +4074,25 @@ describe("install.sh config preservation", () => {
     const env = runInstall(tmp, 8899)
     fs.writeFileSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.json"), JSON.stringify({ user: true, port: 7777 }))
     // second run = reinstall over an existing install
-    execFileSync("bash", ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
+    execFileSync(bashCmd, ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
     const cfg = JSON.parse(fs.readFileSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.json"), "utf8"))
     assert.deepEqual(cfg, { user: true, port: 7777 }, "user config must survive reinstall")
-  })
+    },
+  )
 
-  test("refuses to install into /", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zp-install-"))
+  test(
+    "refuses to install into /",
+    { skip: bashAvailable ? false : "no Git Bash (WSL bash cannot test this)" },
+    () => {
+    const tmp = makeTmp("zp-install-")
     const src = path.join(tmp, "src")
     fs.mkdirSync(src, { recursive: true })
     fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")
     const env = { ...process.env, HOME: toPosix(path.join(tmp, "home")), ZEN_PROXY_DIR: "/" }
     fs.mkdirSync(env.HOME, { recursive: true })
-    assert.throws(() => execFileSync("bash", ["install.sh", "--local", toPosix(src)], { env, cwd: REPO_ROOT }), /Refusing/)
-  })
+    assert.throws(() => execFileSync(bashCmd, ["install.sh", "--local", toPosix(src)], { env, cwd: REPO_ROOT }), /Refusing/)
+  },
+  )
 })
 
 describe("install.ps1 config preservation", () => {
@@ -4075,7 +4108,7 @@ describe("install.ps1 config preservation", () => {
     "reinstall preserves an existing user config",
     { skip: hasPwsh ? false : "pwsh not available on this host" },
     () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zp-install-"))
+      const tmp = makeTmp("zp-install-")
       const src = path.join(tmp, "src")
       fs.mkdirSync(src, { recursive: true })
       fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")

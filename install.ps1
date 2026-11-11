@@ -17,9 +17,15 @@ $ErrorActionPreference = "Stop"
 $Repo = $env:ZEN_PROXY_REPO
 if (-not $Repo) { $Repo = "jeffpecky/zen-proxy" }
 $InstallDir = $env:ZEN_PROXY_DIR
-if (-not $InstallDir) { $InstallDir = Join-Path $HOME ".zen-proxy" }
+if (-not $InstallDir) { $InstallDir = Join-Path $HomeDir ".zen-proxy" }
 $Port = $env:ZEN_PROXY_PORT
 if (-not $Port) { $Port = "8181" }
+
+# Windows PowerShell derives $HOME from HOMEDRIVE/HOMEPATH/USERPROFILE and
+# ignores a HOME env var, so a test run that sets HOME=<temp> still got its
+# shims written into the operator's real ~/.local/bin — pointing at the test's
+# throwaway install dir. Respect HOME when set; fall back to USERPROFILE.
+$HomeDir = if ($env:HOME) { $env:HOME.TrimEnd("\") } else { $env:USERPROFILE }
 
 function Info($m) { Write-Host $m -ForegroundColor Green }
 function Die($m) { Write-Host $m -ForegroundColor Red; exit 1 }
@@ -64,6 +70,8 @@ else {
   $Tarball = "https://codeload.github.com/$Repo/tar.gz/refs/heads/main"
   Info "Downloading $Tarball ..."
   $Tmp = Join-Path $env:TEMP ("zen-proxy-" + [guid]::NewGuid().ToString())
+  # ponytail: a die mid-block (download/extract) leaks $Tmp — PS has no exit
+  # trap; add try/finally around this block when the failure path matters.
   New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
   Invoke-WebRequest -Uri $Tarball -OutFile (Join-Path $Tmp "repo.tar.gz")
   tar -xzf (Join-Path $Tmp "repo.tar.gz") -C $Tmp
@@ -120,7 +128,7 @@ node "$InstallDir\zen-proxy.mjs" `$args
 
 # Put `zen-proxy` and `zen-claude` on PATH so Windows gets the same two-command
 # experience as Linux and macOS, instead of a long powershell -File invocation.
-$BinDir = Join-Path $HOME ".local\bin"
+$BinDir = Join-Path $HomeDir ".local\bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 Set-Content -Path (Join-Path $BinDir "zen-proxy.cmd") -Value @"
@@ -157,9 +165,13 @@ Remove-Item (Join-Path $BinDir "claude-zen.ps1") -Force -ErrorAction SilentlyCon
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $userPath) { $userPath = "" }
-if (($userPath -split ";") -notcontains $BinDir) {
-    [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User")
-    Info "Added $BinDir to your user PATH (restart the terminal to pick it up)"
+# Skip under an overridden HOME (tests, sandboxes): writing the test's temp bin
+# dir into the operator's real user PATH is pollution, not setup.
+if (-not $env:HOME) {
+    if (($userPath -split ";") -notcontains $BinDir) {
+        [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User")
+        Info "Added $BinDir to your user PATH (restart the terminal to pick it up)"
+    }
 }
 
 Info ""
