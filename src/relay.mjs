@@ -1,4 +1,4 @@
-// Out-of-band rate-limit reports to the egress relay.
+// Out-of-band rate-limit reporting to the egress relay.
 //
 // Why this exists: the relay is a CONNECT proxy. zen-proxy terminates TLS
 // itself (wreq, BoringSSL ClientHello — the one thing the free tier accepts),
@@ -6,10 +6,17 @@
 // process is the only one that sees the verdict, so it must say so out of band
 // or the pool can never learn that an egress is throttled.
 //
+// This is the WARP-relay path and it stays, but it is mutually exclusive with
+// the IPv6 lane pool (src/lanes.mjs): there the client names the address it
+// used and retires it directly through the janitor's /api/retire, so a second
+// rotation authority would fight it. lanesEnabled() wins; reporting is a no-op
+// while the pool is on.
+//
 // The report names THIS client, never a lane: the relay owns pool state and
 // resolves which egress serves this process. A client that could name a lane
 // could park one.
 import { config, effectiveClientId } from "./config.mjs"
+import { lanesEnabled } from "./lanes.mjs"
 import { log } from "./log.mjs"
 
 // One line per process per failure kind: a relay that is down would otherwise
@@ -17,6 +24,10 @@ import { log } from "./log.mjs"
 let failureLogged = false
 
 function relayEndpoint() {
+  // The lane pool rotates by itself: a 429 retires the lane that produced it,
+  // so there is no relay to tell and no lane for a relay to resolve. Reporting
+  // anyway would be a second, conflicting rotation authority over one pool.
+  if (lanesEnabled()) return null
   if (!config.relaySignalToken || !config.proxyEnabled) return null
   const raw = String(config.proxyUrl ?? "").trim()
   if (!raw) return null
@@ -88,6 +99,7 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
 // written in one piece, and anything logged mid-build would splice into the
 // middle.
 export function relayWiringIssue() {
+  if (lanesEnabled()) return null
   if (!config.relaySignalToken) return null
   const clientId = effectiveClientId()
   if (!clientId) {

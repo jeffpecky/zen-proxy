@@ -9,7 +9,8 @@ import { authForUpstream, json, readBody } from "../net.mjs"
 import { bridgePreamble, injectPreamble } from "../preamble.mjs"
 import { reportRelay } from "../relay.mjs"
 import { exhaustedFreeVerdict, parseRetryAfter, retryableUpstream, transientUpstream } from "../retry.mjs"
-import { rotateEgress } from "../session.mjs"
+import { laneFor } from "../lanes.mjs"
+import { identityBucketKey, rotateEgress } from "../session.mjs"
 import { recordObserved, recordReq } from "../stats.mjs"
 import { collectChatCompletion, collectResponses, headersWall, responsesChunksAsChat, sseChunks } from "../sse.mjs"
 import { relayAnthropicStream, relayStream } from "../relay-chat.mjs"
@@ -101,14 +102,22 @@ async function handleMessages(req, res) {
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
       delayMs = 0
       let upstreamRes
+      // One lane per attempt: sticky for this caller bucket, so the retry after
+      // a 429 lands on a different address while the rest of the run keeps its
+      // own. Passed explicitly to rotateEgress, never read from module state —
+      // concurrent requests each condemn the lane they actually used. A pool
+      // that cannot produce one fails the attempt rather than falling back to
+      // this machine's own address (see laneFor).
+      let lane = null
       const wall = isStream ? headersWall() : null
       try {
+        lane = await laneFor(identityBucketKey(req))
         upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
-        })
+        }, lane)
         if (wall) wall.release()
       } catch (err) {
         if (wall) wall.release()
@@ -176,7 +185,7 @@ async function handleMessages(req, res) {
       // before anything retries, so the next attempt (same model, next
       // candidate, or BYOK) arrives on a fresh flow.
       if (upstreamRes.status === 429) {
-        rotateEgress(req)
+        rotateEgress(req, lane)
         if (!rotated429) {
           rotated429 = true
           // One report per client request, not per attempt: the retry ladder
@@ -190,9 +199,11 @@ async function handleMessages(req, res) {
           // reports nothing.
           reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
           log(
-            config.proxyUrl
-              ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
-              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+            lane
+              ? `   429 — retired lane ${lane.id} (${lane.address}); identity + TLS session rotated`
+              : config.proxyUrl
+                ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
+                : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
           )
         }
       }
@@ -392,14 +403,18 @@ async function handleChat(req, res, responsesRoute = false) {
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
       delayMs = 0
       let upstreamRes
+      // Same as the Anthropic loop: the lane is chosen per attempt and named
+      // back to rotateEgress, so a 429 condemns the address that produced it.
+      let lane = null
       const wall = isStream ? headersWall() : null
       try {
+        lane = await laneFor(identityBucketKey(req))
         upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
-        })
+        }, lane)
         if (wall) wall.release()
       } catch (err) {
         if (wall) wall.release()
@@ -485,7 +500,7 @@ async function handleChat(req, res, responsesRoute = false) {
       // flow (TLS connection × exit IP), so identity, TLS session and exit IP
       // move together before the retry ladder continues.
       if (upstreamRes.status === 429) {
-        rotateEgress(req)
+        rotateEgress(req, lane)
         if (!rotated429) {
           rotated429 = true
           // One report per client request, not per attempt: the retry ladder
@@ -499,9 +514,11 @@ async function handleChat(req, res, responsesRoute = false) {
           // reports nothing.
           reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
           log(
-            config.proxyUrl
-              ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
-              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+            lane
+              ? `   429 — retired lane ${lane.id} (${lane.address}); identity + TLS session rotated`
+              : config.proxyUrl
+                ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
+                : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
           )
         }
       }

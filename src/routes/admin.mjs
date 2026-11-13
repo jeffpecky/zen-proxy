@@ -4,6 +4,7 @@ import { dashboardAuthRequired, listApiKeys, regenerateApiKey, resolveApiKey, re
 import { loadShippedModels } from "../catalogs.mjs"
 import { DEFAULT_CONFIG, config, isFallbackModelsPinned, maskKey, maskProxyUrl, sanitize, saveConfig, setFallbackModelsPinned } from "../config.mjs"
 import { MAX_LOG, log, logLines } from "../log.mjs"
+import { laneStatus, restartLanes, syncLanes } from "../lanes.mjs"
 import { ALLOWED, effectiveDefault, modelFormat } from "../model.mjs"
 import { apiKeyHeader, authForUpstream, bearer, clientIp, ipOmit, json, readBody, safeEqual } from "../net.mjs"
 import { SESSION_HEADERS, identityFor } from "../session.mjs"
@@ -158,6 +159,14 @@ async function handleApiConfig(req, res) {
       if (typeof cleaned.proxyUrl !== "string") cleaned.proxyUrl = config.proxyUrl
       else cleaned.proxyUrl = cleaned.proxyUrl.trim()
       cleaned.proxyEnabled = toBool(cleaned.proxyEnabled, config.proxyEnabled)
+      cleaned.lanesEnabled = toBool(cleaned.lanesEnabled, config.lanesEnabled)
+      if (typeof cleaned.lanesApiUrl !== "string") cleaned.lanesApiUrl = config.lanesApiUrl
+      else cleaned.lanesApiUrl = cleaned.lanesApiUrl.trim()
+      // The lane listener's secret is a round-trip like the Zen key: an empty
+      // box means "keep what is stored", never "erase it", because erasing it
+      // would invalidate every lane URL already handed to a wreq session.
+      if (typeof cleaned.lanesToken !== "string" || !cleaned.lanesToken.trim()) cleaned.lanesToken = config.lanesToken
+      else cleaned.lanesToken = cleaned.lanesToken.trim()
       if (cleaned.probeAuth != null && !["auto", "key", "anonymous"].includes(String(cleaned.probeAuth))) {
         cleaned.probeAuth = "auto"
       }
@@ -276,6 +285,7 @@ async function handleStatus(req, res) {
     responsesModels: [...(config.responsesModels ?? [])],
     rateLimit: { max: config.rateLimitMax, windowMs: config.rateLimitWindowMs },
     probeAuth: config.probeAuth ?? "auto",
+    lanes: laneStatus(),
     models: {
       total: cache.data.length,
       allowed: ALLOWED().size,
@@ -427,6 +437,25 @@ async function handleProxyTest(req, res) {
 }
 
 
+/**
+ * The lane pool's own test: re-read the janitor's list, report how many
+ * addresses came back, and say why when none did. A pool whose API the operator
+ * cannot reach is a 429 ladder with no escape, so it gets a first-class check
+ * rather than a line in the boot banner.
+ */
+async function handleLanesTest(req, res) {
+  if (!adminAuth(req, res)) return
+  const ok = await syncLanes({ force: true })
+  const status = laneStatus()
+  log(
+    ok && status.lanes
+      ? `lane test ok: ${status.lanes} addresses via ${status.api}`
+      : `lane test failed: ${status.error || "no addresses returned"}`,
+  )
+  json(res, 200, { ok: ok && status.lanes > 0, ...status })
+}
+
+
 function handleLogs(req, res) {
   if (!adminAuth(req, res)) return
   // `?n=NaN` made `slice(-NaN)` return the whole array, and `?n=1e9` did the
@@ -476,6 +505,7 @@ export {
   parseKey,
   handleTest,
   handleProxyTest,
+  handleLanesTest,
   handleLogs,
   handleCountTokens,
 }

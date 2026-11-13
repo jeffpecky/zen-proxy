@@ -7,6 +7,7 @@ import { log } from "./log.mjs"
 import { ALLOWED, NOT_CHAT_SERVABLE, modelFormat } from "./model.mjs"
 import { clientIp, ipOmit } from "./net.mjs"
 import { bridgePreamble } from "./preamble.mjs"
+import { laneFor } from "./lanes.mjs"
 import { SESSION_HEADERS, identityFor, uaFingerprint } from "./session.mjs"
 import { modelHealth, syncState } from "./stats.mjs"
 import { upstreamFetch } from "./tls.mjs"
@@ -385,12 +386,20 @@ async function probeModel(id, auth) {
     headers["x-session-id"] = session
   }
   if (config.tracing) for (const [k, v] of Object.entries(traceHeaders())) headers[k] = v
+  // Probes get their own lane: they are a background scan, and letting them
+  // share the agent's sticky lane would have a health check burn the address a
+  // conversation is living on. A pool that cannot answer leaves lane null and
+  // the probe goes out over the configured egress, exactly as before.
+  let lane = null
+  try {
+    lane = await laneFor("sync")
+  } catch {}
   const r = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
     method: "POST",
     headers,
     body: JSON.stringify(agentProbePayload(id, format)),
     signal: AbortSignal.timeout(Math.min(config.timeoutMs, 30_000)),
-  })
+  }, lane)
   // A live model answers the streamed probe with SSE, and sync only needs the
   // status. Hang up instead of waiting for the model to finish its "ping".
   if (r.ok) {

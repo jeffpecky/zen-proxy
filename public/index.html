@@ -470,6 +470,21 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
             <button type="button" class="primary" onclick="testProxy()" style="font-size:11px;padding:6px 10px">Test proxy</button>
             <span class="hint" id="proxyHint" style="min-height:16px">Leave empty to go direct.</span>
           </div>
+          <div class="checkbox"><input type="checkbox" id="cfgLanes"><span>IPv6 lane pool — rotate the <em>source address</em> on a 429</span></div>
+          <label>Lane API <span class="hint">(the tunnel box: <code>http://host:8080</code>)</span></label>
+          <input id="cfgLanesApi" type="text" placeholder="http://204.28.128.8:8080" spellcheck="false" autocomplete="off">
+          <div class="row" style="gap:10px;margin-top:6px">
+            <div><label>Lane API user</label><input id="cfgLanesUser" type="text" autocomplete="off"></div>
+            <div><label>Lane API password</label><input id="cfgLanesPass" type="password" autocomplete="new-password"></div>
+          </div>
+          <div class="row" style="gap:10px;margin-top:6px">
+            <div><label>Listener port</label><input id="cfgLanesPort" type="number" min="1" max="65535" style="width:120px"></div>
+            <div><label>Sync interval (ms)</label><input id="cfgLanesPoll" type="number" min="1000" style="width:140px"></div>
+          </div>
+          <div class="row" style="gap:8px;margin-top:2px">
+            <button type="button" class="primary" onclick="testLanes()" style="font-size:11px;padding:6px 10px">Test lanes</button>
+            <span class="hint" id="lanesHint" style="min-height:16px">Takes over from the egress proxy while it is on.</span>
+          </div>
         </div>
       </div>
       <label>Models offered by this proxy (json array — the model a caller picks is the model served)</label>
@@ -802,11 +817,40 @@ function paintProxyToggle() {
   btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>'
   btn.title = !hasUrl ? "No proxy URL to use" : proxyOn ? "Using the proxy — click to go direct" : "Direct — click to use the proxy"
   btn.setAttribute("aria-pressed", proxyOn && hasUrl ? "true" : "false")
-  $("proxyHint").textContent = !hasUrl
-    ? "Leave empty to go direct."
-    : proxyOn
-      ? "✓ in use — traffic exits through this proxy"
-      : "off — saved, but traffic goes direct"
+  // The lane pool is the egress whenever it is on, so the proxy field must say
+  // that instead of claiming traffic exits through it.
+  const lanesOn = $("cfgLanes").checked
+  $("proxyHint").textContent = lanesOn
+    ? hasUrl
+      ? "saved, but the IPv6 lane pool is the egress while it is on"
+      : "not used — the IPv6 lane pool is the egress"
+    : !hasUrl
+      ? "Leave empty to go direct."
+      : proxyOn
+        ? "✓ in use — traffic exits through this proxy"
+        : "off — saved, but traffic goes direct"
+}
+
+function lanesValue() {
+  return $("cfgLanesApi").value.trim()
+}
+
+async function testLanes() {
+  const url = lanesValue()
+  if (!url) return toast("Enter the lane API URL first", "bad")
+  // The test reads the pool through the SAVED config, so an unsaved URL is
+  // diagnosed by its own error rather than by a stale success.
+  $("lanesHint").textContent = "reading " + maskProxy(url) + "…"
+  try {
+    const r = await api("/api/lanes-test", { method: "POST", body: JSON.stringify({}) })
+    $("lanesHint").textContent = r.ok
+      ? "✓ " + r.lanes + " addresses via " + maskProxy(r.api || url) + (r.enabled ? "" : " — but lanes are off")
+      : "✗ " + (r.error || "no addresses returned")
+    toast(r.ok ? "Lane pool works" : "Lane pool failed", r.ok ? "ok" : "bad")
+  } catch (e) {
+    $("lanesHint").textContent = "test failed: " + e.message
+    toast("Test failed", "bad")
+  }
 }
 
 async function testProxy() {
@@ -883,6 +927,12 @@ async function populateConfigForm() {
   $("cfgProxyUrl").value = typeof config.proxyUrl === "string" ? config.proxyUrl : ""
   $("cfgProxyUrl").placeholder = "http://user:pass@host:8080"
   proxyOn = config.proxyEnabled !== false
+  $("cfgLanes").checked = config.lanesEnabled === true
+  $("cfgLanesApi").value = typeof config.lanesApiUrl === "string" ? config.lanesApiUrl : ""
+  $("cfgLanesUser").value = typeof config.lanesApiUser === "string" ? config.lanesApiUser : ""
+  $("cfgLanesPass").value = typeof config.lanesApiPass === "string" ? config.lanesApiPass : ""
+  $("cfgLanesPort").value = config.lanesPort ?? 9781
+  $("cfgLanesPoll").value = config.lanesPollMs ?? 30000
   paintProxyToggle()
   try {
     const st = await api("/api/status")
@@ -915,6 +965,12 @@ async function saveConfig() {
   try { body.responsesModels = JSON.parse($("cfgResponses").value || "[]") } catch { toast("Invalid JSON — responses models", "bad"); return }
   body.proxyUrl = proxyValue()
   body.proxyEnabled = proxyOn
+  body.lanesEnabled = $("cfgLanes").checked
+  body.lanesApiUrl = lanesValue()
+  body.lanesApiUser = $("cfgLanesUser").value.trim()
+  body.lanesApiPass = $("cfgLanesPass").value
+  body.lanesPort = Number($("cfgLanesPort").value || 9781)
+  body.lanesPollMs = Number($("cfgLanesPoll").value || 30000)
   if ($("cfgZenKey").value !== savedZenKeyMasked) body.defaultZenKey = $("cfgZenKey").value
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify(body) })
@@ -1080,6 +1136,7 @@ $("proxyToggle").addEventListener("click", () => {
   toast(proxyOn ? "Proxy on — Save & apply to use it" : "Proxy off — Save & apply to go direct")
 })
 $("cfgProxyUrl").addEventListener("input", paintProxyToggle)
+$("cfgLanes").addEventListener("change", paintProxyToggle)
 
 // ---- client API key (mirrors the Zen key field above it) ---------------------
 // One key exists at a time. This row only shows and copies it.

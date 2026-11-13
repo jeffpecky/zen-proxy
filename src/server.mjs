@@ -3,6 +3,7 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { CONFIG_PATH, config, reloadConfig } from "./config.mjs"
+import { restartLanes, stopLanes } from "./lanes.mjs"
 import { log } from "./log.mjs"
 import { router } from "./router.mjs"
 import { scheduleSync, scheduleUA, syncTimer, uaTimer } from "./sync.mjs"
@@ -63,7 +64,6 @@ server.on("error", (err) => {
 // supervisor escalates to SIGKILL (systemd after 90s by default) which would look
 // exactly like the crash this is meant to avoid.
 const SHUTDOWN_GRACE_MS = Number(envNum("SHUTDOWN_GRACE_MS", 10_000))
-
 let shuttingDown = false
 
 function shutdown(signal) {
@@ -90,6 +90,10 @@ function shutdown(signal) {
     // Close the outbound pools too, or the process lingers on their sockets.
     try {
       resetTlsSession()
+    } catch {}
+    // And the lane listener, whose sockets are bound to the tunnel addresses.
+    try {
+      stopLanes()
     } catch {}
     log("stopped")
     process.exit(code)
@@ -124,7 +128,16 @@ function startConfigWatch() {
       if (filename && filename !== name && filename !== name + ".tmp") return
       reloading = true
       setTimeout(() => {
+        const before = { on: config.lanesEnabled, port: config.lanesPort, api: config.lanesApiUrl, token: config.lanesToken }
         reloadConfig()
+        // The lane listener is bound to a port and holds a pool of bindings, so
+        // a change to any part of its identity has to rebuild it. A no-op change
+        // (every unrelated save) must not drop the sticky bindings of a run in
+        // flight.
+        const after = { on: config.lanesEnabled, port: config.lanesPort, api: config.lanesApiUrl, token: config.lanesToken }
+        if (Object.keys(before).some((k) => before[k] !== after[k])) {
+          restartLanes().catch((err) => log(`lanes: restart failed — ${err?.message ?? err}`))
+        }
         reloading = false
         scheduleSync()
         scheduleUA()

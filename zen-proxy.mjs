@@ -29,6 +29,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ensureDefaultKey } from "./src/apikeys.mjs"
 import { CONFIG_PATH, config, writeConfigFile } from "./src/config.mjs"
+import { lanesEnabled, laneStatus, startLanes, stopLanes } from "./src/lanes.mjs"
 import { log } from "./src/log.mjs"
 import { relayWiringIssue } from "./src/relay.mjs"
 import { server, startConfigWatch } from "./src/server.mjs"
@@ -117,10 +118,23 @@ server.listen(config.port, config.host, async () => {
     // not, and saying nothing would let "a proxy is configured" imply a
     // rotation it cannot perform.
     say(
-      config.relaySignalToken
-        ? "                429s are reported to the relay, which rotates the egress"
-        : "                429 retries leave from the same exit IP; change the proxy to escape a drained bucket",
+      lanesEnabled()
+        ? "                ignored — the IPv6 lane pool is the egress (see below)"
+        : config.relaySignalToken
+          ? "                429s are reported to the relay, which rotates the egress"
+          : "                429 retries leave from the same exit IP; change the proxy to escape a drained bucket",
     )
+  }
+  if (lanesEnabled()) {
+    // The pool is its own egress, so it is said as such rather than as a
+    // modifier on proxyUrl — and since a lane wins over proxyUrl, an install
+    // with both would otherwise look like the proxy is in use.
+    say(`   lanes        ${String(config.lanesApiUrl || "(no API URL)")}`)
+    const lanes = laneStatus()
+    say(lanes.lanes ? `                ${lanes.lanes} source addresses on 127.0.0.1:${lanes.port}` : "                no addresses yet — check the lane API")
+    say("                a 429 retires that lane; the next attempt binds another address")
+  } else if (config.proxyUrl) {
+    say("                (IPv6 lanes are off — see Settings → IPv6 lanes)")
   }
   // Part of the same buffered block: a wiring mismatch means 429s silently
   // never reach the pool, which is exactly the failure this feature exists to
@@ -159,6 +173,7 @@ server.listen(config.port, config.host, async () => {
   log(lines.join("\n"))
 
   startConfigWatch()
+  await startLanes()
 
   if (config.autoUA) {
     log("auto-UA enabled — checking for new opencode releases…")
