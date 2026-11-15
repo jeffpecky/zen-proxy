@@ -117,7 +117,9 @@ const DEFAULT_CONFIG = {
   lanesPort: envNum("LANES_PORT", 9781),
   // Shared secret for the local listener's SOCKS auth. Empty mints one per boot.
   lanesToken: ENV.LANES_TOKEN ?? "",
-  // The janitor's dashboard login, if it has one.
+  // The janitor's dashboard login, if it has one. Prefer putting it in
+  // `lanesApiUrl` as `http://user:pass@host:8080` — one field, like proxyUrl;
+  // these two remain for an env-only install.
   lanesApiUser: ENV.LANES_API_USER ?? "",
   lanesApiPass: ENV.LANES_API_PASS ?? "",
   // How often the address list is re-read, in ms.

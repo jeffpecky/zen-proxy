@@ -442,6 +442,20 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
             <button type="button" class="primary" onclick="copyApiKey()" style="font-size:11px;padding:6px 10px">Copy key</button>
             <span class="hint" id="apiKeyHint" style="min-height:16px"></span>
           </div>
+          <div class="checkbox"><input type="checkbox" id="cfgLanes"><span>IPv6 lane pool — rotate the <em>source address</em> on a 429</span></div>
+          <label>Lane API <span class="hint">(optional — <code>http://user:pass@host:8080</code>)</span></label>
+          <div class="secret">
+            <input id="cfgLanesApi" type="text" placeholder="http://user:pass@tunnel-box:8080" spellcheck="false" autocomplete="off">
+            <button type="button" class="eye toggle" id="lanesToggle" title="Use the lane pool" aria-label="Use the lane pool"></button>
+          </div>
+          <div class="row" style="gap:8px;margin-top:2px">
+            <button type="button" class="primary" onclick="testLanes()" style="font-size:11px;padding:6px 10px">Test lanes</button>
+            <span class="hint" id="lanesHint" style="min-height:16px">Leave empty to use the egress proxy or go direct.</span>
+          </div>
+          <div class="row" style="gap:10px;margin-top:6px">
+            <div><label>Listener port</label><input id="cfgLanesPort" type="number" min="1" max="65535" style="width:120px"></div>
+            <div><label>Sync interval (ms)</label><input id="cfgLanesPoll" type="number" min="1000" style="width:140px"></div>
+          </div>
         </div>
         <div>
           <label>Default model <span class="hint">(empty = auto-pick healthy free model)</span></label><input id="cfgDefault" type="text">
@@ -469,21 +483,6 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
           <div class="row" style="gap:8px;margin-top:2px">
             <button type="button" class="primary" onclick="testProxy()" style="font-size:11px;padding:6px 10px">Test proxy</button>
             <span class="hint" id="proxyHint" style="min-height:16px">Leave empty to go direct.</span>
-          </div>
-          <div class="checkbox"><input type="checkbox" id="cfgLanes"><span>IPv6 lane pool — rotate the <em>source address</em> on a 429</span></div>
-          <label>Lane API <span class="hint">(the tunnel box: <code>http://host:8080</code>)</span></label>
-          <input id="cfgLanesApi" type="text" placeholder="http://204.28.128.8:8080" spellcheck="false" autocomplete="off">
-          <div class="row" style="gap:10px;margin-top:6px">
-            <div><label>Lane API user</label><input id="cfgLanesUser" type="text" autocomplete="off"></div>
-            <div><label>Lane API password</label><input id="cfgLanesPass" type="password" autocomplete="new-password"></div>
-          </div>
-          <div class="row" style="gap:10px;margin-top:6px">
-            <div><label>Listener port</label><input id="cfgLanesPort" type="number" min="1" max="65535" style="width:120px"></div>
-            <div><label>Sync interval (ms)</label><input id="cfgLanesPoll" type="number" min="1000" style="width:140px"></div>
-          </div>
-          <div class="row" style="gap:8px;margin-top:2px">
-            <button type="button" class="primary" onclick="testLanes()" style="font-size:11px;padding:6px 10px">Test lanes</button>
-            <span class="hint" id="lanesHint" style="min-height:16px">Takes over from the egress proxy while it is on.</span>
           </div>
         </div>
       </div>
@@ -835,6 +834,25 @@ function lanesValue() {
   return $("cfgLanesApi").value.trim()
 }
 
+// Same switch semantics as the egress proxy: one URL, one on/off, the URL is
+// never erased by turning it off.
+function paintLanesToggle() {
+  const btn = $("lanesToggle")
+  const hasUrl = Boolean(lanesValue())
+  const on = $("cfgLanes").checked
+  btn.classList.toggle("off", !on)
+  btn.disabled = !hasUrl
+  btn.title = !hasUrl ? "No lane API URL to use" : on ? "Using the lane pool — click to turn it off" : "Off — click to use the lane pool"
+  btn.setAttribute("aria-pressed", on && hasUrl ? "true" : "false")
+  if (!hasUrl) {
+    $("lanesHint").textContent = "Leave empty to use the egress proxy or go direct."
+    return
+  }
+  $("lanesHint").textContent = on
+    ? "✓ in use — every request binds its own source address"
+    : "off — saved, but traffic takes the egress proxy"
+}
+
 async function testLanes() {
   const url = lanesValue()
   if (!url) return toast("Enter the lane API URL first", "bad")
@@ -929,11 +947,10 @@ async function populateConfigForm() {
   proxyOn = config.proxyEnabled !== false
   $("cfgLanes").checked = config.lanesEnabled === true
   $("cfgLanesApi").value = typeof config.lanesApiUrl === "string" ? config.lanesApiUrl : ""
-  $("cfgLanesUser").value = typeof config.lanesApiUser === "string" ? config.lanesApiUser : ""
-  $("cfgLanesPass").value = typeof config.lanesApiPass === "string" ? config.lanesApiPass : ""
   $("cfgLanesPort").value = config.lanesPort ?? 9781
   $("cfgLanesPoll").value = config.lanesPollMs ?? 30000
   paintProxyToggle()
+  paintLanesToggle()
   try {
     const st = await api("/api/status")
     config.effectiveDefault = st.effectiveDefault || ""
@@ -967,8 +984,6 @@ async function saveConfig() {
   body.proxyEnabled = proxyOn
   body.lanesEnabled = $("cfgLanes").checked
   body.lanesApiUrl = lanesValue()
-  body.lanesApiUser = $("cfgLanesUser").value.trim()
-  body.lanesApiPass = $("cfgLanesPass").value
   body.lanesPort = Number($("cfgLanesPort").value || 9781)
   body.lanesPollMs = Number($("cfgLanesPoll").value || 30000)
   if ($("cfgZenKey").value !== savedZenKeyMasked) body.defaultZenKey = $("cfgZenKey").value
@@ -1136,7 +1151,19 @@ $("proxyToggle").addEventListener("click", () => {
   toast(proxyOn ? "Proxy on — Save & apply to use it" : "Proxy off — Save & apply to go direct")
 })
 $("cfgProxyUrl").addEventListener("input", paintProxyToggle)
-$("cfgLanes").addEventListener("change", paintProxyToggle)
+$("cfgLanes").addEventListener("change", () => {
+  paintProxyToggle()
+  paintLanesToggle()
+})
+$("cfgLanesApi").addEventListener("input", paintLanesToggle)
+// The lane pool's switch is the checkbox, so its glyph button does the same
+// job: `lanesEnabled` is the setting, and the URL survives being turned off.
+$("lanesToggle").addEventListener("click", () => {
+  $("cfgLanes").checked = !$("cfgLanes").checked
+  paintProxyToggle()
+  paintLanesToggle()
+  toast($("cfgLanes").checked ? "Lane pool on — Save & apply to use it" : "Lane pool off — Save & apply to take the egress proxy")
+})
 
 // ---- client API key (mirrors the Zen key field above it) ---------------------
 // One key exists at a time. This row only shows and copies it.

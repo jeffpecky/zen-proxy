@@ -58,6 +58,21 @@ function apiBase() {
 }
 
 
+// The panel URL carries its own Basic auth, like the egress proxy field does:
+// `http://user:pass@host:8080`. One field, one value to copy between boxes, and
+// no second place for a credential to go stale. The separate lanesApiUser/Pass
+// keys still work for an install that set them directly.
+function apiCredentials() {
+  try {
+    const u = new URL(apiBase())
+    const user = decodeURIComponent(u.username || "")
+    const pass = decodeURIComponent(u.password || "")
+    if (user) return { user, pass }
+  } catch {}
+  return { user: String(config.lanesApiUser ?? ""), pass: String(config.lanesApiPass ?? "") }
+}
+
+
 function laneProxyUrl(id) {
   // Percent-encoded: nothing in a token can change how the URL parses, and wreq
   // hands the decoded bytes to SOCKS.
@@ -81,19 +96,43 @@ function healthyCount(now = Date.now()) {
 
 function apiHeaders() {
   const h = { accept: "application/json" }
-  // The janitor's dashboard credentials: the pool is already behind them, and
-  // adding a second secret to the install buys nothing here.
-  if (config.lanesApiUser) {
-    h.authorization = `Basic ${Buffer.from(`${config.lanesApiUser}:${config.lanesApiPass ?? ""}`).toString("base64")}`
-  }
+  const { user, pass } = apiCredentials()
+  if (user) h.authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`
   return h
+}
+
+
+// A panel URL with credentials in it is a SECRET, so it is masked everywhere it
+// is logged or returned — the same rule the egress proxy URL used to follow
+// before its credentials were typed into their own fields.
+function maskUrl(u) {
+  try {
+    const p = new URL(String(u))
+    if (!p.username && !p.password) return String(u)
+    p.username = "****"
+    p.password = "****"
+    return String(p).replace(/\/$/, "")
+  } catch {
+    return String(u)
+  }
 }
 
 
 async function callApi(path, init = {}) {
   const base = apiBase()
   if (!base) throw new Error("lane API URL is not configured")
-  const res = await fetch(`${base}${path}`, {
+  // Credentials ride in the header, never in the request URL: fetch() refuses a
+  // URL that carries userinfo, and a URL in an error message would leak them.
+  let origin
+  try {
+    const u = new URL(base)
+    u.username = ""
+    u.password = ""
+    origin = String(u).replace(/\/+$/, "")
+  } catch {
+    throw new Error(`lane API URL is not a valid URL: ${maskUrl(base)}`)
+  }
+  const res = await fetch(`${origin}${path}`, {
     ...init,
     headers: { ...apiHeaders(), ...(init.headers ?? {}) },
     signal: AbortSignal.timeout(8000),
@@ -258,7 +297,7 @@ function laneStatus() {
   for (const lane of lanes.values()) if (!lane.retired && lane.coolUntil > now) cooling++
   return {
     enabled: lanesEnabled(),
-    api: apiBase(),
+    api: maskUrl(apiBase()),
     port: serverPort,
     lanes: [...lanes.values()].filter((l) => !l.retired).length,
     healthy: healthyCount(now),
@@ -564,4 +603,5 @@ export {
   sticky,
   addressToBytes,
   bytesToAddress,
+  maskUrl,
 }

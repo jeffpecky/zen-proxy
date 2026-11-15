@@ -147,10 +147,10 @@ Deliberately different (do not "fix" these without a reason):
 |---|---|---|
 | `PROXY_URL` | `proxyUrl` | one egress proxy, `http(s)://` or `socks5://` |
 | `LANES_ENABLED` | `lanesEnabled` | IPv6 lane pool instead of a single proxy (`=1` turns it on) |
-| `LANES_API_URL` | `lanesApiUrl` | the tunnel box's panel origin, e.g. `http://204.28.128.8:8080` |
+| `LANES_API_URL` | `lanesApiUrl` | the tunnel box's panel URL, credentials included: `http://user:pass@host:8080` |
 | `LANES_PORT` | `lanesPort` | loopback SOCKS5 port the pool binds addresses on (default 9781) |
 | `LANES_TOKEN` | `lanesToken` | secret for that listener; empty mints one per boot |
-| `LANES_API_USER` / `_PASS` | `lanesApiUser` / `lanesApiPass` | the tunnel panel's Basic auth |
+| `LANES_API_USER` / `_PASS` | `lanesApiUser` / `lanesApiPass` | fallback Basic auth when the URL has none |
 | `LANES_POLL_MS` | `lanesPollMs` | how often the address list is re-read |
 | `ZEN_PROXY_WREQ` | — | explicit path to the wreq-js module |
 

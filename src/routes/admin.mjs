@@ -160,6 +160,10 @@ async function handleApiConfig(req, res) {
       else cleaned.proxyUrl = cleaned.proxyUrl.trim()
       cleaned.proxyEnabled = toBool(cleaned.proxyEnabled, config.proxyEnabled)
       cleaned.lanesEnabled = toBool(cleaned.lanesEnabled, config.lanesEnabled)
+      // The URL may carry `user:pass@`, exactly like proxyUrl: one field, and
+      // the credentials are read off it when the control path is called. A
+      // blank submission means "no lane API", not "keep the old one" — the
+      // field is shown in full, so blanking it is a deliberate act.
       if (typeof cleaned.lanesApiUrl !== "string") cleaned.lanesApiUrl = config.lanesApiUrl
       else cleaned.lanesApiUrl = cleaned.lanesApiUrl.trim()
       // The lane listener's secret is a round-trip like the Zen key: an empty
