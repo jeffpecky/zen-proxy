@@ -101,7 +101,10 @@ function aliasGatedTools(body) {
     for (const [alias, original] of map) if (original === name) return alias
     return null
   }
-  const isGated = (n) => typeof n === "string" && (GATED_TOOL_RE.test(n) || FOREIGN_GATE_TOOL_ALIASES.has(n))
+  // Anything that actually got renamed must be retargeted here too, including
+  // the name+schema fingerprints (Edit/Read) that are gated by shape.
+  const isGated = (n) =>
+    typeof n === "string" && (GATED_TOOL_RE.test(n) || FOREIGN_GATE_TOOL_ALIASES.has(n) || aliasFor(n) !== null)
   const choice = body.tool_choice
   if (typeof choice === "string" && isGated(choice)) {
     body.tool_choice = aliasFor(choice) ?? choice

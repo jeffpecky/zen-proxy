@@ -373,7 +373,9 @@ function aliasToolsInPlace(tools, map) {
     // name aliases. Both ride the same rename/restore machinery. The alias must
     // never contain the gate word (9router measured `reportfindings_client`
     // still 429ing; the gate matches the spelling, not the token).
-    const alias = GATED_TOOL_RE.test(name) ? "run_command" : FOREIGN_GATE_TOOL_ALIASES.get(name)
+    const alias = GATED_TOOL_RE.test(name)
+      ? "run_command"
+      : FOREIGN_GATE_TOOL_ALIASES.get(name) || gatedNameSchemaAlias(t, name)
     if (!alias) continue
     let unique = alias
     for (let i = 2; declared.has(unique) || map.has(unique); i++) unique = `${alias}_${i}`
@@ -427,6 +429,37 @@ const FOREIGN_GATE_TOOL_ALIASES = new Map([
   ["working_directory", "current_directory"],
 ])
 
+// A fourth gate pairs the declaration's name with its parameter shape, not just
+// the name (probes 2026-11-17, decolua/9router#5690): `Edit` carrying
+// `old_string`/`new_string` and `Read` carrying `file_path` are each answered
+// 429 alone, while the same names with trivial schemas pass. Claude Code ships
+// both shapes on every request. `Read` is matched case-sensitively on purpose:
+// opencode's own lowercase `read` is a fingerprint tool and must not be renamed.
+const GATED_NAME_SCHEMA_RULES = [
+  { re: /^edit$/i, props: ["old_string", "new_string"], alias: "file_edit" },
+  { re: /^Read$/, props: ["file_path"], alias: "file_read" },
+]
+
+
+function declaredPropNames(tool) {
+  const fn = tool?.function
+  const params = (fn && typeof fn === "object" ? fn.parameters : tool?.parameters) ?? tool?.input_schema
+  const props = params?.properties
+  if (!props || typeof props !== "object" || Array.isArray(props)) return []
+  return Object.keys(props)
+}
+
+
+// Alias target when the tool matches a name+schema gate fingerprint; "" otherwise.
+function gatedNameSchemaAlias(tool, name) {
+  const props = declaredPropNames(tool)
+  for (const rule of GATED_NAME_SCHEMA_RULES) {
+    if (!rule.re.test(name)) continue
+    if (rule.props.some((prop) => props.includes(prop))) return rule.alias
+  }
+  return ""
+}
+
 export {
   MODELS_PATH,
   BAKED_MODELS,
@@ -456,6 +489,8 @@ export {
   toolNameOf,
   withToolName,
   aliasToolsInPlace,
+  gatedNameSchemaAlias,
+  GATED_NAME_SCHEMA_RULES,
   GATED_TOOL_RE,
   FOREIGN_GATE_TOOL_ALIASES,
 }

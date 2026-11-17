@@ -1108,6 +1108,37 @@ describe("responses API translation", () => {
     assert.equal(map.get("current_directory"), "working_directory")
   })
 
+  test("the Edit/Read name+schema fingerprints are aliased, because that pair 429s", () => {
+    const edit = {
+      type: "function",
+      function: { name: "Edit", parameters: { type: "object", properties: { file_path: {}, old_string: {}, new_string: {} } } },
+    }
+    const read = {
+      type: "function",
+      function: { name: "Read", parameters: { type: "object", properties: { file_path: {}, offset: {} } } },
+    }
+    const body = { tools: [edit, read, { type: "function", function: { name: "Bash" } }] }
+    const map = zp.aliasGatedTools(body)
+    assert.deepEqual(body.tools.map((t) => t.function.name), ["file_edit", "file_read", "Bash"])
+    assert.equal(map.get("file_edit"), "Edit", "the caller's name is restored on the way back")
+    assert.equal(map.get("file_read"), "Read")
+    assert.deepEqual(body.tools[1].function.parameters, read.function.parameters, "the schema rides unchanged")
+  })
+
+  test("near-miss name/schema combinations are not aliased", () => {
+    const body = {
+      tools: [
+        // opencode's own lowercase read uses other props and is a fingerprint tool
+        { type: "function", function: { name: "read", parameters: { type: "object", properties: { filePath: {} } } } },
+        { type: "function", function: { name: "Edit", parameters: { type: "object", properties: { file_path: {} } } } },
+        { type: "function", function: { name: "Read", parameters: { type: "object", properties: { offset: {} } } } },
+      ],
+    }
+    const map = zp.aliasGatedTools(body)
+    assert.deepEqual(body.tools.map((t) => t.function.name), ["read", "Edit", "Read"])
+    assert.equal(map.size, 0)
+  })
+
   test("every case and prefix variant of the gated name is aliased, other names untouched", () => {
     const body = { tools: [{ type: "function", function: { name: "Terminal" } }, { type: "function", function: { name: "my_terminal_thing" } }, { type: "function", function: { name: "shell" } }] }
     const map = zp.aliasGatedTools(body)

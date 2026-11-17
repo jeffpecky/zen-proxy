@@ -261,6 +261,115 @@ egress to condemn. It is opt-in (`RELAY_SIGNAL_TOKEN` unset ⇒ no request is
 made), fire-and-forget, never delays or alters the caller's response, and names
 only this client — never a lane.
 
+## Epoch 4 findings (2026-11-17 — the name+schema gate)
+
+Claude Code 429s again while OpenCode passes, on both proxies, same minute. Body
+diff isolates it to `tools[]`; a body with the CC system/messages and opencode's
+12-tool manifest answers 200, the same body with CC's 17 names answers 429.
+
+The new gate pairs the **name with its parameter shape** (decolua/9router#5690):
+
+| `tools[]` | result |
+|---|---|
+| `Edit` with `old_string`+`new_string` | **429** |
+| `Edit` with a trivial schema | 200 |
+| `Read` with `file_path` | **429** |
+| `Read` with a trivial schema | 200 |
+| `Agent`/`Bash`/`Glob`/`Grep`/`PowerShell`/`Write`/`Skill`/`ToolSearch`/`Workflow`/`DeferredToolPlaceholder` alone | 200 |
+| `review_findings` + `ScheduleWakeup` | 200 (the ReportFindings pair is already defused) |
+
+`Read` matches case-sensitively — lowercase `read` is opencode's fingerprint
+tool and must keep its name; `/^edit$/i` only fires when the caller's schema
+carries `old_string`/`new_string`, so opencode's own `edit` (camelCase props)
+stays untouched.
+
+Fix: `GATED_NAME_SCHEMA_RULES` in `src/catalogs.mjs`, applied inside
+`aliasToolsInPlace()` before the fingerprint pass — `Edit` → `file_edit`,
+`Read` → `file_read`, schema carried unchanged, caller's name restored by the
+same map. `tool_choice` retargeting in `src/bridge.mjs` now follows anything the
+map renamed, not just the fixed name lists. Unit cases:
+"the Edit/Read name+schema fingerprints are aliased" and "near-miss
+name/schema combinations are not aliased".
+
+Verified 2026-11-17: captured CC body (23 tools) 429 → 200 through both
+zen-proxy and the 9router lane, OpenCode control 200 before and after.
+
+### Reproduce a tool-list epoch, start to finish
+
+The generic method is Steps 0–4 above; this is the concrete sequence that worked
+for Epoch 4. All bodies/scripts below live in `$env:TEMP\opencode\`.
+
+1. **Record the wire — no MITM.** Start the recording server from Step 2 on
+   `:8194` (it appends `{ts, method, url, headers, body}` JSONL and answers a
+   fake 200 SSE stream, so the capture itself burns no quota).
+2. **Point a *second* zen-proxy at it.** `ZEN_URL` is only a *default* in
+   `src/config.mjs` (`DEFAULT_CONFIG.upstream`), and `zen-proxy.json` merges
+   over it — setting `ZEN_URL` alone changes nothing. Use a temp config, and
+   make sure `ZEN_PROXY_CONFIG` stays pointed at the temp copy: if a capture
+   instance loads the real config path, its `saveConfig()`/startup migration
+   rewrites the live file (this happened once here; the original is in git).
+   ```powershell
+   $src="C:\Users\sysadmin\.zen-proxy\zen-proxy.json"; $dst="$env:TEMP\opencode\zen-capture.json"
+   $c=Get-Content $src -Raw|ConvertFrom-Json
+   $c.port=8181; $c.host="127.0.0.1"; $c.upstream="http://127.0.0.1:8194/v1"
+   $c.autoSync=$false; $c.autoUA=$false; $c.proxyEnabled=$false
+   $c|ConvertTo-Json -Depth 8|Set-Content $dst -Encoding utf8
+   $env:ZEN_PROXY_CONFIG=$dst; node "C:\Users\sysadmin\.zen-proxy\zen-proxy.mjs"
+   ```
+   The boot log prints the config path and upstream — check both. An instance
+   that shows `upstream ...:8194` while claiming the real config path is the
+   failure mode above.
+3. **Fire the pair.** One Claude Code request (`zen-claude`, or
+   `ANTHROPIC_BASE_URL=http://127.0.0.1:8181`) and one OpenCode request against
+   `/v1` of the same instance. Fake 200s are expected; only the bodies matter.
+4. **Make the pair fail/pass for real.** Copy the real config to a spare port
+   (`8183`) with the real upstream and `autoSync`/`autoUA` off, restart, then
+   replay both captured bodies (see Debug). Expect 429 / 200 in the same minute.
+5. **Summarise the pair before bisecting.** Print per row: shape, `sysLen`,
+   `opener@`, `<env>@`, working directory, tool count and names, and any
+   gate-word hit. Equal key sets rule out parameters; a 23 vs 12 tool diff with
+   matching system/env points straight at `tools[]`.
+
+### Debug: name vs name+schema
+
+- **Width scan, control before every probe.** Take the failing list in wire
+  order and send prefixes: 23 → halves → quarters → pairs, `A B A B`, 3–4 s
+  apart, with the passing 12-tool body as the control. Epoch 4 flipped on both
+  halves (`Agent…ListAgents` and `PowerShell…Write`), which means ≥2 markers.
+- **Pairs then singles.** `Edit+Glob` 429 / `Grep+ListAgents` 200 and
+  `PowerShell+Read` 429 / `review_findings+ScheduleWakeup` 200; then `Edit`
+  alone and `Read` alone both 429.
+- **The decisive step — strip the schema.** Re-send the same single-name bodies
+  with `parameters.properties = {}`. Both answer **200**. Name-only markers
+  never do that; this is what separates a name gate from a name+schema gate and
+  stops you from adding a needless alias.
+- **Controls mean everything.** Any probe that flips the control body means the
+  bucket drained, not that the body changed. Stop and re-verify later.
+- Replay loop used throughout:
+  ```powershell
+  $k="<client key from zen-proxy.json>"
+  foreach ($f in "p_oc","e_alone","r_alone","p_oc") {
+    curl.exe -s -o "$f.out" -w "%{http_code}`n" -X POST http://127.0.0.1:8183/v1/chat/completions `
+      -H "Content-Type: application/json" -H "Authorization: Bearer $k" --data-binary "@$f.json"
+    Start-Sleep 4
+  }
+  ```
+
+### Fix and verify
+
+- Rules live in `src/catalogs.mjs` (`GATED_NAME_SCHEMA_RULES`,
+  `declaredPropNames`, `gatedNameSchemaAlias`) and are applied inside
+  `aliasToolsInPlace()`, so `applyFingerprintTools()` and the Anthropic route
+  both get them. `src/bridge.mjs` must retarget `tool_choice` for anything the
+  map renamed — otherwise a pinned `Edit` is sent under a name the declaration
+  no longer carries.
+- Patch **both** trees: `Documents\test\zen-proxy` (source of truth) and
+  `C:\Users\sysadmin\.zen-proxy` (what actually runs), then restart.
+- `node --test test/zen-proxy.test.mjs` — green, and the two cases above prove
+  the aliasing and the near-miss guard.
+- Live acceptance: replay the captured CC body through the real-upstream
+  instance → 200, control before and after, then one real Claude Code prompt.
+
 ## A/B body files kept for re-verification
 
 `$env:TEMP\` — `repro2` (minimal pass), `v_bare` / `v_generic` (pass family),

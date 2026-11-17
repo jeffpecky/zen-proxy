@@ -452,10 +452,6 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
             <button type="button" class="primary" onclick="testLanes()" style="font-size:11px;padding:6px 10px">Test lanes</button>
             <span class="hint" id="lanesHint" style="min-height:16px">Leave empty to use the egress proxy or go direct.</span>
           </div>
-          <div class="row" style="gap:10px;margin-top:6px">
-            <div><label>Listener port</label><input id="cfgLanesPort" type="number" min="1" max="65535" style="width:120px"></div>
-            <div><label>Sync interval (ms)</label><input id="cfgLanesPoll" type="number" min="1000" style="width:140px"></div>
-          </div>
         </div>
         <div>
           <label>Default model <span class="hint">(empty = auto-pick healthy free model)</span></label><input id="cfgDefault" type="text">
@@ -947,8 +943,6 @@ async function populateConfigForm() {
   proxyOn = config.proxyEnabled !== false
   $("cfgLanes").checked = config.lanesEnabled === true
   $("cfgLanesApi").value = typeof config.lanesApiUrl === "string" ? config.lanesApiUrl : ""
-  $("cfgLanesPort").value = config.lanesPort ?? 9781
-  $("cfgLanesPoll").value = config.lanesPollMs ?? 30000
   paintProxyToggle()
   paintLanesToggle()
   try {
@@ -984,8 +978,10 @@ async function saveConfig() {
   body.proxyEnabled = proxyOn
   body.lanesEnabled = $("cfgLanes").checked
   body.lanesApiUrl = lanesValue()
-  body.lanesPort = Number($("cfgLanesPort").value || 9781)
-  body.lanesPollMs = Number($("cfgLanesPoll").value || 30000)
+  // lanesPort / lanesPollMs are deliberately NOT submitted: they are install-time
+  // knobs (which loopback port the internal SOCKS5 listener uses, and how often
+  // the address list is re-read), so the dashboard has no fields for them and a
+  // save must not overwrite what the config file says.
   if ($("cfgZenKey").value !== savedZenKeyMasked) body.defaultZenKey = $("cfgZenKey").value
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify(body) })
