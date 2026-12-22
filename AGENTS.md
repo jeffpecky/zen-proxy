@@ -146,30 +146,6 @@ Deliberately different (do not "fix" these without a reason):
 | Env | Config key | Meaning |
 |---|---|---|
 | `PROXY_URL` | `proxyUrl` | one egress proxy, `http(s)://` or `socks5://` |
-| `LANES_ENABLED` | `lanesEnabled` | IPv6 lane pool instead of a single proxy (`=1` turns it on) |
-| `LANES_API_URL` | `lanesApiUrl` | the tunnel box's panel URL, credentials included: `http://user:pass@host:8080` |
-| `LANES_PORT` | `lanesPort` | loopback SOCKS5 port the pool binds addresses on (default 9781) |
-| `LANES_TOKEN` | `lanesToken` | secret for that listener; empty mints one per boot |
-| `LANES_API_USER` / `_PASS` | `lanesApiUser` / `lanesApiPass` | fallback Basic auth when the URL has none |
-| `LANES_POLL_MS` | `lanesPollMs` | how often the address list is re-read |
 | `ZEN_PROXY_WREQ` | — | explicit path to the wreq-js module |
 
-### IPv6 lane pool (`src/lanes.mjs`)
-
-wreq-js picks a *proxy*, never a `localAddress`, so the pool is a loopback SOCKS5
-listener that binds one `/128` as the source of each connection. The chosen lane
-rides in the proxy URL's userinfo (`socks5h://l7:<token>@127.0.0.1:9781`), which
-means `proxyKey()` in `tls.mjs` caches one wreq session per lane with no changes.
-
-- The tunnel box owns the addresses (`GET /api/lanes`, `POST /api/retire`); this
-  process only binds them, which needs no privileges.
-- `laneFor(bucket)` is sticky per caller bucket, so one conversation keeps one
-  exit until a 429 condemns it. `rotateEgress(req, lane)` retires that lane and
-  closes its TLS session together — never the whole pool.
-- A lane id is minted once per address and never reused, so a retire + refill
-  cannot make `l7` mean a different address mid-run.
-- The pool wins over `proxyUrl`, and relay signalling is disabled while it is on:
-  two rotation authorities over one pool would fight.
-- A pool that yields no address **throws** instead of going direct — a fallback
-  would send the request out of this machine's own address.
  |

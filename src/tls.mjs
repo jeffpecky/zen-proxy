@@ -225,18 +225,13 @@ async function sessionFetch(session, url, init = {}) {
  * call goes through here — one transport, one connection model, one place to
  * rotate from. Returns the proxy the call actually used so a 429 handler knows
  * which egress to condemn.
- *
- * `lane` is the IPv6 egress selected for this request (see src/lanes.mjs). It
- * arrives as a proxy URL, so its wreq session is cached per lane by the same
- * `proxyKey()` the proxy path uses, and a 429 condemning a lane closes exactly
- * that session. A lane wins over proxyUrl: the pool is the egress when it is on.
  */
 
 let lastProxyUrl = null
 
-async function upstreamFetch(url, init = {}, lane = null) {
+async function upstreamFetch(url, init = {}) {
   if (sessionOverride) return sessionOverride(url, init)
-  const proxyUrl = lane?.proxyUrl ?? configuredProxy()
+  const proxyUrl = configuredProxy()
   lastProxyUrl = proxyUrl
   // There is exactly one transport. If the addon will not load or a session
   // cannot be created, this throws — it must never fall back to Node's TLS,

@@ -2,7 +2,6 @@
 // id into one, and the per-bucket pool that a 429 rotates.
 import { randomBytes, createHash } from "node:crypto"
 import { config } from "./config.mjs"
-import { retireLane } from "./lanes.mjs"
 import { clientIp, ipOmit } from "./net.mjs"
 import { lastProxyUrl, resetTlsSession } from "./tls.mjs"
 
@@ -190,16 +189,12 @@ function identityFor(req, now = Date.now()) {
 // forget the minted identity, and close the pooled TLS session so the retry
 // dials a fresh one with a new ClientHello.
 //
-// When the egress is an IPv6 lane (see src/lanes.mjs) a third thing moves: the
-// lane itself is retired, so the janitor deletes that /128 and the next pick
-// binds a different address. Without that step the fresh TLS connection would
-// leave from the same exit IP and land in the same bucket — which is exactly
-// the gap this function used to document.
-//
-// `lane` is passed by the caller rather than read from module state: two
-// concurrent requests share this module, and retrying on a lane another request
-// just retired would condemn an address that request may still be using.
-function rotateEgress(req, lane = null) {
+// The exit IP is changed out of band: this process reports the 429 to the
+// egress relay (src/relay.mjs), which retires the offending bucket and gives
+// the next tunnel a fresh exit. Until that report lands, a retry through the
+// same proxy leaves from the same IP and lands in the same bucket; the log
+// line says exactly that rather than implying rotation already happened.
+function rotateEgress(req) {
   // A caller that brought its own session keeps it — rewriting another
   // client's identity is not ours to do. That holds only for an id already in
   // the CLI's shape: an off-shape caller id was translated by us, so it is ours
@@ -211,8 +206,7 @@ function rotateEgress(req, lane = null) {
   } else {
     identityPool.delete(identityBucketKey(req))
   }
-  resetTlsSession(lane?.proxyUrl ?? lastProxyUrl)
-  if (lane) retireLane(lane)
+  resetTlsSession(lastProxyUrl)
 }
 
 function projectHash() {

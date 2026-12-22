@@ -442,16 +442,6 @@ textarea { resize:vertical; min-height:96px; font-family:var(--mono); font-size:
             <button type="button" class="primary" onclick="copyApiKey()" style="font-size:11px;padding:6px 10px">Copy key</button>
             <span class="hint" id="apiKeyHint" style="min-height:16px"></span>
           </div>
-          <div class="checkbox"><input type="checkbox" id="cfgLanes"><span>IPv6 lane pool — rotate the <em>source address</em> on a 429</span></div>
-          <label>Lane API <span class="hint">(optional — <code>http://user:pass@host:8080</code>)</span></label>
-          <div class="secret">
-            <input id="cfgLanesApi" type="text" placeholder="http://user:pass@tunnel-box:8080" spellcheck="false" autocomplete="off">
-            <button type="button" class="eye toggle" id="lanesToggle" title="Use the lane pool" aria-label="Use the lane pool"></button>
-          </div>
-          <div class="row" style="gap:8px;margin-top:2px">
-            <button type="button" class="primary" onclick="testLanes()" style="font-size:11px;padding:6px 10px">Test lanes</button>
-            <span class="hint" id="lanesHint" style="min-height:16px">Leave empty to use the egress proxy or go direct.</span>
-          </div>
         </div>
         <div>
           <label>Default model <span class="hint">(empty = auto-pick healthy free model)</span></label><input id="cfgDefault" type="text">
@@ -812,59 +802,11 @@ function paintProxyToggle() {
   btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>'
   btn.title = !hasUrl ? "No proxy URL to use" : proxyOn ? "Using the proxy — click to go direct" : "Direct — click to use the proxy"
   btn.setAttribute("aria-pressed", proxyOn && hasUrl ? "true" : "false")
-  // The lane pool is the egress whenever it is on, so the proxy field must say
-  // that instead of claiming traffic exits through it.
-  const lanesOn = $("cfgLanes").checked
-  $("proxyHint").textContent = lanesOn
-    ? hasUrl
-      ? "saved, but the IPv6 lane pool is the egress while it is on"
-      : "not used — the IPv6 lane pool is the egress"
-    : !hasUrl
-      ? "Leave empty to go direct."
-      : proxyOn
-        ? "✓ in use — traffic exits through this proxy"
-        : "off — saved, but traffic goes direct"
-}
-
-function lanesValue() {
-  return $("cfgLanesApi").value.trim()
-}
-
-// Same switch semantics as the egress proxy: one URL, one on/off, the URL is
-// never erased by turning it off.
-function paintLanesToggle() {
-  const btn = $("lanesToggle")
-  const hasUrl = Boolean(lanesValue())
-  const on = $("cfgLanes").checked
-  btn.classList.toggle("off", !on)
-  btn.disabled = !hasUrl
-  btn.title = !hasUrl ? "No lane API URL to use" : on ? "Using the lane pool — click to turn it off" : "Off — click to use the lane pool"
-  btn.setAttribute("aria-pressed", on && hasUrl ? "true" : "false")
-  if (!hasUrl) {
-    $("lanesHint").textContent = "Leave empty to use the egress proxy or go direct."
-    return
-  }
-  $("lanesHint").textContent = on
-    ? "✓ in use — every request binds its own source address"
-    : "off — saved, but traffic takes the egress proxy"
-}
-
-async function testLanes() {
-  const url = lanesValue()
-  if (!url) return toast("Enter the lane API URL first", "bad")
-  // The test reads the pool through the SAVED config, so an unsaved URL is
-  // diagnosed by its own error rather than by a stale success.
-  $("lanesHint").textContent = "reading " + maskProxy(url) + "…"
-  try {
-    const r = await api("/api/lanes-test", { method: "POST", body: JSON.stringify({}) })
-    $("lanesHint").textContent = r.ok
-      ? "✓ " + r.lanes + " addresses via " + maskProxy(r.api || url) + (r.enabled ? "" : " — but lanes are off")
-      : "✗ " + (r.error || "no addresses returned")
-    toast(r.ok ? "Lane pool works" : "Lane pool failed", r.ok ? "ok" : "bad")
-  } catch (e) {
-    $("lanesHint").textContent = "test failed: " + e.message
-    toast("Test failed", "bad")
-  }
+  $("proxyHint").textContent = !hasUrl
+    ? "Leave empty to go direct."
+    : proxyOn
+      ? "✓ in use — traffic exits through this proxy"
+      : "off — saved, but traffic goes direct"
 }
 
 async function testProxy() {
@@ -941,10 +883,7 @@ async function populateConfigForm() {
   $("cfgProxyUrl").value = typeof config.proxyUrl === "string" ? config.proxyUrl : ""
   $("cfgProxyUrl").placeholder = "http://user:pass@host:8080"
   proxyOn = config.proxyEnabled !== false
-  $("cfgLanes").checked = config.lanesEnabled === true
-  $("cfgLanesApi").value = typeof config.lanesApiUrl === "string" ? config.lanesApiUrl : ""
   paintProxyToggle()
-  paintLanesToggle()
   try {
     const st = await api("/api/status")
     config.effectiveDefault = st.effectiveDefault || ""
@@ -976,12 +915,6 @@ async function saveConfig() {
   try { body.responsesModels = JSON.parse($("cfgResponses").value || "[]") } catch { toast("Invalid JSON — responses models", "bad"); return }
   body.proxyUrl = proxyValue()
   body.proxyEnabled = proxyOn
-  body.lanesEnabled = $("cfgLanes").checked
-  body.lanesApiUrl = lanesValue()
-  // lanesPort / lanesPollMs are deliberately NOT submitted: they are install-time
-  // knobs (which loopback port the internal SOCKS5 listener uses, and how often
-  // the address list is re-read), so the dashboard has no fields for them and a
-  // save must not overwrite what the config file says.
   if ($("cfgZenKey").value !== savedZenKeyMasked) body.defaultZenKey = $("cfgZenKey").value
   try {
     await api("/api/config", { method: "PUT", body: JSON.stringify(body) })
@@ -1147,19 +1080,6 @@ $("proxyToggle").addEventListener("click", () => {
   toast(proxyOn ? "Proxy on — Save & apply to use it" : "Proxy off — Save & apply to go direct")
 })
 $("cfgProxyUrl").addEventListener("input", paintProxyToggle)
-$("cfgLanes").addEventListener("change", () => {
-  paintProxyToggle()
-  paintLanesToggle()
-})
-$("cfgLanesApi").addEventListener("input", paintLanesToggle)
-// The lane pool's switch is the checkbox, so its glyph button does the same
-// job: `lanesEnabled` is the setting, and the URL survives being turned off.
-$("lanesToggle").addEventListener("click", () => {
-  $("cfgLanes").checked = !$("cfgLanes").checked
-  paintProxyToggle()
-  paintLanesToggle()
-  toast($("cfgLanes").checked ? "Lane pool on — Save & apply to use it" : "Lane pool off — Save & apply to take the egress proxy")
-})
 
 // ---- client API key (mirrors the Zen key field above it) ---------------------
 // One key exists at a time. This row only shows and copies it.

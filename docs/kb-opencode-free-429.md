@@ -224,11 +224,7 @@ letting "rotated" imply a new exit.
 When `RELAY_SIGNAL_TOKEN` is set the 429 is *also* reported out of band
 (`src/relay.mjs` → `POST /__signal` on the proxy's own host and port, bearer
 token, body `{clientId, status, model, retryAfter}`). That is not a third
-rotation step in this process — the relay is a different exit entirely. It owns
-the lanes, maps the client id (`PROXY_URL`'s username) to the lane it
-served, cools it so the
-next tunnel rotates, and hands the report to its rotation controller, which
-restarts that egress container onto a fresh IP. A relay pool is the case where
+rotation step in this process — the relay is a different exit entirely. It owns the egress pool, maps the client id (`PROXY_URL`'s username) to the exit it served, cools that bucket, and the next tunnel rotates; the report also reaches its rotation controller, which restarts that egress container onto a fresh IP. A relay pool is the case where
 "a different exit" is not an operator action.
 
 The one 429 that is never reported is `exhaustedFreeVerdict()`: that is the

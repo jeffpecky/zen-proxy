@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { config, uiHtml } from "./config.mjs"
 import { json } from "./net.mjs"
-import { adminAuth, adminWriteGuard, handleApiConfig, handleApiKeys, handleCountTokens, handleLanesTest, handleLogs, handleModels, handleProxyTest, handleStatus, handleTest } from "./routes/admin.mjs"
+import { adminAuth, adminWriteGuard, handleApiConfig, handleApiKeys, handleCountTokens, handleLogs, handleModels, handleProxyTest, handleStatus, handleTest } from "./routes/admin.mjs"
 import { handleChat, handleMessages } from "./routes/inference.mjs"
 import { requestStats, syncState } from "./stats.mjs"
 import { modelsCache, rateLimitFor, syncModels } from "./sync.mjs"
@@ -79,10 +79,6 @@ async function router(req, res) {
     if (p === "/api/proxy-test" && req.method === "POST") {
       if (!adminAuth(req, res) || !adminWriteGuard(req, res)) return
       return handleProxyTest(req, res)
-    }
-    if (p === "/api/lanes-test" && req.method === "POST") {
-      if (!adminAuth(req, res) || !adminWriteGuard(req, res)) return
-      return handleLanesTest(req, res)
     }
     if (p === "/api/sync" && req.method === "POST") {
       if (!adminAuth(req, res) || !adminWriteGuard(req, res)) return

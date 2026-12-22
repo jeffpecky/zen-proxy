@@ -104,26 +104,6 @@ const DEFAULT_CONFIG = {
   // "off for now" does not mean "erase what I typed". Defaults on when a proxy
   // is configured, so an install that only set PROXY_URL behaves as before.
   proxyEnabled: ENV.PROXY_ENABLED === "0" ? false : true,
-  // IPv6 lane pool (see src/lanes.mjs). wreq-js can pick a proxy but never a
-  // local address, so the pool is a local SOCKS5 listener that binds one /128
-  // per connection; `lanesApiUrl` is the janitor on the tunnel box, which owns
-  // creating and deleting the addresses themselves.
-  //
-  // Off by default, and deliberately independent of proxyUrl: the lane pool is
-  // the egress when it is on, and a configured proxyUrl would otherwise tunnel
-  // the lane's traffic a second time.
-  lanesEnabled: ENV.LANES_ENABLED === "1",
-  lanesApiUrl: ENV.LANES_API_URL ?? "",
-  lanesPort: envNum("LANES_PORT", 9781),
-  // Shared secret for the local listener's SOCKS auth. Empty mints one per boot.
-  lanesToken: ENV.LANES_TOKEN ?? "",
-  // The janitor's dashboard login, if it has one. Prefer putting it in
-  // `lanesApiUrl` as `http://user:pass@host:8080` — one field, like proxyUrl;
-  // these two remain for an env-only install.
-  lanesApiUser: ENV.LANES_API_USER ?? "",
-  lanesApiPass: ENV.LANES_API_PASS ?? "",
-  // How often the address list is re-read, in ms.
-  lanesPollMs: envNum("LANES_POLL_MS", 30_000),
   // Out-of-band rate-limit reporting (see src/relay.mjs). The relay is a raw
   // CONNECT pipe, so it can never read the 429 that happens inside the tunnel;
   // this report is the only way a real throttle reaches the pool. Empty = off.

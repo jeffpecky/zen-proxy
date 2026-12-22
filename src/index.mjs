@@ -123,17 +123,6 @@ export {
 } from "./sync.mjs"
 export { handleChat, handleMessages } from "./routes/inference.mjs"
 export {
-  lanesEnabled,
-  laneFor,
-  retireLane,
-  laneStatus,
-  startLanes,
-  stopLanes,
-  restartLanes,
-  addressToBytes,
-  bytesToAddress,
-} from "./lanes.mjs"
-export {
   handleModels,
   handleApiConfig,
   handleApiKeys,

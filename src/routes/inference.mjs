@@ -9,8 +9,7 @@ import { authForUpstream, json, readBody } from "../net.mjs"
 import { bridgePreamble, injectPreamble } from "../preamble.mjs"
 import { reportRelay } from "../relay.mjs"
 import { exhaustedFreeVerdict, parseRetryAfter, retryableUpstream, transientUpstream } from "../retry.mjs"
-import { laneFor } from "../lanes.mjs"
-import { identityBucketKey, rotateEgress } from "../session.mjs"
+import { rotateEgress } from "../session.mjs"
 import { recordObserved, recordReq } from "../stats.mjs"
 import { collectChatCompletion, collectResponses, headersWall, responsesChunksAsChat, sseChunks } from "../sse.mjs"
 import { relayAnthropicStream, relayStream } from "../relay-chat.mjs"
@@ -102,22 +101,14 @@ async function handleMessages(req, res) {
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
       delayMs = 0
       let upstreamRes
-      // One lane per attempt: sticky for this caller bucket, so the retry after
-      // a 429 lands on a different address while the rest of the run keeps its
-      // own. Passed explicitly to rotateEgress, never read from module state —
-      // concurrent requests each condemn the lane they actually used. A pool
-      // that cannot produce one fails the attempt rather than falling back to
-      // this machine's own address (see laneFor).
-      let lane = null
       const wall = isStream ? headersWall() : null
       try {
-        lane = await laneFor(identityBucketKey(req))
         upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
-        }, lane)
+        })
         if (wall) wall.release()
       } catch (err) {
         if (wall) wall.release()
@@ -185,26 +176,22 @@ async function handleMessages(req, res) {
       // before anything retries, so the next attempt (same model, next
       // candidate, or BYOK) arrives on a fresh flow.
       if (upstreamRes.status === 429) {
-        rotateEgress(req, lane)
         if (!rotated429) {
           rotated429 = true
-          // One report per client request, not per attempt: the retry ladder
-          // can burn a dozen 429s for one call, and the relay only needs to
-          // learn that this egress is throttled once. Report every verdict
-          // including "Free usage limit reached": on this lane that is the
-          // ordinary shape of an egress throttle, and only the relay can tell
-          // a spent bucket from a drained lane by rotating and re-testing.
-          // reportRelay() is itself a no-op unless the egress is an http(s)
-          // relay, so a socks egress (one fixed exit, nothing to rotate) still
-          // reports nothing.
-          reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          // One report per client request: the retry ladder can burn a dozen
+          // 429s for one call, and the relay only needs to learn once that
+          // this egress is throttled. Await it — otherwise the retry opens a
+          // new CONNECT while the relay still pins this client to the old
+          // exit, and the fresh TLS session lands on the same drained IP.
+          await reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          rotateEgress(req)
           log(
-            lane
-              ? `   429 — retired lane ${lane.id} (${lane.address}); identity + TLS session rotated`
-              : config.proxyUrl
-                ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
-                : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+            config.proxyUrl
+              ? "   429 — condemned exit at relay, rotated identity + TLS session"
+              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
           )
+        } else {
+          rotateEgress(req)
         }
       }
       // The one 429 that is the caller's own spent allowance: retry the same
@@ -403,18 +390,14 @@ async function handleChat(req, res, responsesRoute = false) {
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
       delayMs = 0
       let upstreamRes
-      // Same as the Anthropic loop: the lane is chosen per attempt and named
-      // back to rotateEgress, so a 429 condemns the address that produced it.
-      let lane = null
       const wall = isStream ? headersWall() : null
       try {
-        lane = await laneFor(identityBucketKey(req))
         upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
-        }, lane)
+        })
         if (wall) wall.release()
       } catch (err) {
         if (wall) wall.release()
@@ -500,26 +483,20 @@ async function handleChat(req, res, responsesRoute = false) {
       // flow (TLS connection × exit IP), so identity, TLS session and exit IP
       // move together before the retry ladder continues.
       if (upstreamRes.status === 429) {
-        rotateEgress(req, lane)
         if (!rotated429) {
           rotated429 = true
-          // One report per client request, not per attempt: the retry ladder
-          // can burn a dozen 429s for one call, and the relay only needs to
-          // learn that this egress is throttled once. Report every verdict
-          // including "Free usage limit reached": on this lane that is the
-          // ordinary shape of an egress throttle, and only the relay can tell
-          // a spent bucket from a drained lane by rotating and re-testing.
-          // reportRelay() is itself a no-op unless the egress is an http(s)
-          // relay, so a socks egress (one fixed exit, nothing to rotate) still
-          // reports nothing.
-          reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          // Same ordering as the Anthropic loop: condemn the exit at the
+          // relay before the retry opens a new tunnel, then rotate identity
+          // and TLS session so the next attempt arrives on a fresh flow.
+          await reportRelay({ status: 429, model, retryAfter: parseRetryAfter(upstreamRes.headers.get("retry-after")) })
+          rotateEgress(req)
           log(
-            lane
-              ? `   429 — retired lane ${lane.id} (${lane.address}); identity + TLS session rotated`
-              : config.proxyUrl
-                ? "   429 — rotated identity + TLS session (same exit IP: the configured proxy did not change)"
-                : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
+            config.proxyUrl
+              ? "   429 — condemned exit at relay, rotated identity + TLS session"
+              : "   429 — rotated identity + TLS session (no proxy: same exit IP)",
           )
+        } else {
+          rotateEgress(req)
         }
       }
       // Same BYOK escalation as the Anthropic loop: a genuinely spent identity

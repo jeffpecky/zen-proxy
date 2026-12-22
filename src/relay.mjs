@@ -1,4 +1,4 @@
-// Out-of-band rate-limit reporting to the egress relay.
+// Out-of-band rate-limit reports to the egress relay.
 //
 // Why this exists: the relay is a CONNECT proxy. zen-proxy terminates TLS
 // itself (wreq, BoringSSL ClientHello — the one thing the free tier accepts),
@@ -6,17 +6,10 @@
 // process is the only one that sees the verdict, so it must say so out of band
 // or the pool can never learn that an egress is throttled.
 //
-// This is the WARP-relay path and it stays, but it is mutually exclusive with
-// the IPv6 lane pool (src/lanes.mjs): there the client names the address it
-// used and retires it directly through the janitor's /api/retire, so a second
-// rotation authority would fight it. lanesEnabled() wins; reporting is a no-op
-// while the pool is on.
-//
-// The report names THIS client, never a lane: the relay owns pool state and
-// resolves which egress serves this process. A client that could name a lane
-// could park one.
+// The report names THIS client, never an address: the relay owns pool state
+// and resolves which egress served this process. A client that could name
+// an address could park one.
 import { config, effectiveClientId } from "./config.mjs"
-import { lanesEnabled } from "./lanes.mjs"
 import { log } from "./log.mjs"
 
 // One line per process per failure kind: a relay that is down would otherwise
@@ -24,10 +17,6 @@ import { log } from "./log.mjs"
 let failureLogged = false
 
 function relayEndpoint() {
-  // The lane pool rotates by itself: a 429 retires the lane that produced it,
-  // so there is no relay to tell and no lane for a relay to resolve. Reporting
-  // anyway would be a second, conflicting rotation authority over one pool.
-  if (lanesEnabled()) return null
   if (!config.relaySignalToken || !config.proxyEnabled) return null
   const raw = String(config.proxyUrl ?? "").trim()
   if (!raw) return null
@@ -49,18 +38,19 @@ function relayEndpoint() {
   return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}/__signal`
 }
 
-// Fire-and-forget by contract: this must never delay, fail, or alter the
-// client's request. The response is not awaited by any caller.
+// Awaited on the 429 path: the relay must condemn the old lane before the
+// retry opens a new CONNECT, or the fresh TLS session lands on the same exit.
+// The 2s timeout bounds the wait; failures are logged once and swallowed.
 export function reportRelay({ status, model, retryAfter = null } = {}) {
   const endpoint = relayEndpoint()
-  if (!endpoint) return
+  if (!endpoint) return Promise.resolve()
   const clientId = effectiveClientId()
   if (!clientId) {
     if (!failureLogged) {
       failureLogged = true
       log("relay signal: RELAY_SIGNAL_TOKEN is set but PROXY_URL carries no usable username — 429s cannot be reported")
     }
-    return
+    return Promise.resolve()
   }
   const body = JSON.stringify({
     clientId,
@@ -68,7 +58,7 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
     model: typeof model === "string" ? model : "",
     retryAfter: Number.isFinite(Number(retryAfter)) ? Number(retryAfter) : null,
   })
-  fetch(endpoint, {
+  return fetch(endpoint, {
     method: "POST",
     headers: { authorization: `Bearer ${config.relaySignalToken}`, "content-type": "application/json" },
     body,
@@ -99,7 +89,6 @@ export function reportRelay({ status, model, retryAfter = null } = {}) {
 // written in one piece, and anything logged mid-build would splice into the
 // middle.
 export function relayWiringIssue() {
-  if (lanesEnabled()) return null
   if (!config.relaySignalToken) return null
   const clientId = effectiveClientId()
   if (!clientId) {
