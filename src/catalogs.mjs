@@ -327,6 +327,9 @@ function stampPreamble(text) {
     .replace(/^(\s*Working directory: ).*$/m, `$1${ENV_WORK_DIR}`)
     .replace(/^(\s*Workspace root folder: ).*$/m, `$1${ENV_WORK_DIR}`)
     .replace(/^(\s*Platform: ).*$/m, `$1${process.platform}`)
+    // opencode stamps the current date on every request; a capture frozen on
+    // its capture day would otherwise age in the system text.
+    .replace(/^(\s*Today's date: ).*$/m, `$1${new Date().toDateString()}`)
 }
 
 

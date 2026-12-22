@@ -271,7 +271,13 @@ async function refreshUA(force = false) {
   if (!force && uaAutoState.at && now - uaAutoState.at < config.uaRefreshMs) return uaAutoState.version
   uaAutoState.at = now
   try {
-    const res = await fetch("https://registry.npmjs.org/opencode-ai/latest", {
+    // opencode ships two npm lines: @opencode/cli carries the v2 CLI, while
+    // opencode-ai still carries 1.x. Query the registry matching the UA shape
+    // so both styles track their own release channel.
+    const v2Style = /^opencode\/latest\//.test(config.ua)
+    const v1Style = /^opencode\/\d+\.\d+\.\d+/.test(config.ua)
+    const pkg = v2Style ? "@opencode/cli" : "opencode-ai"
+    const res = await fetch(`https://registry.npmjs.org/${pkg}/latest`, {
       headers: { accept: "application/json" },
       signal: AbortSignal.timeout(10_000),
     })
@@ -280,11 +286,8 @@ async function refreshUA(force = false) {
     const v = String(data?.version ?? "")
     if (!/^\d+\.\d+\.\d+/.test(v)) return uaAutoState.version
     uaAutoState.version = v
-    // The v2 CLI advertises `opencode/latest/<version>/cli`; npm only publishes
-    // the 1.x line, so it cannot bump a v2-style UA. Leave those installs alone.
     const next = `opencode/latest/${v}/cli`
-    const v2Style = /^opencode\/latest\//.test(config.ua)
-    if (!v2Style && next !== config.ua && /^opencode\/\d+\.\d+\.\d+/.test(config.ua)) {
+    if ((v2Style || v1Style) && next !== config.ua) {
       log(`auto-UA: opencode ${v} released — updating User-Agent`)
       try { saveConfig({ ua: next }) } catch {}
     }

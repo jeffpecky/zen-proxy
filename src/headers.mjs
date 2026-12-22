@@ -6,7 +6,7 @@ import { SESSION_HEADERS, identityFor } from "./session.mjs"
 
 
 // The CLI's trace root is stable per process; spans change per request. Both
-// formats below follow W3C propagation exactly as captured from v2.1.4.
+// formats below follow W3C propagation exactly as captured from v2.6.6.
 const traceRoot = randomBytes(16).toString("hex")
 
 function traceHeaders() {

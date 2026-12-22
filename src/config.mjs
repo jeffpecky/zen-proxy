@@ -33,7 +33,7 @@ const DEFAULT_CONFIG = {
   upstream: normalizeUpstream(ENV.ZEN_URL ?? DEFAULT_UPSTREAM),
   // The v2 CLI's own wire format (captured from the real client): channel
   // "latest", artifact "cli", plus the client/project identity headers below.
-  ua: ENV.ZEN_UA ?? "opencode/latest/2.1.4/cli",
+  ua: ENV.ZEN_UA ?? "opencode/latest/2.6.6/cli",
   // "cli" mirrors x-opencode-client the real CLI sends.
   clientName: ENV.ZEN_CLIENT ?? "cli",
   // Stable per-install project identity (sha1 of "directory:<cwd>"), the same

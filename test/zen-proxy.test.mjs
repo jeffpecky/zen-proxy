@@ -578,6 +578,15 @@ describe("auto-UA tracking", () => {
     assert.equal(zp.config.ua, "opencode/latest/9.9.9/cli", "UA must track the latest opencode version in the v2 CLI format")
   })
 
+  test("refreshUA tracks the v2 CLI through @opencode/cli", async () => {
+    zp.saveConfig({ autoUA: true, ua: "opencode/latest/2.1.4/cli" })
+    globalThis.fetch = routeFetch([
+      ["registry.npmjs.org/@opencode/cli/latest", jsonResponse({ version: "2.6.6" })],
+    ])
+    await zp.refreshUA(true)
+    assert.equal(zp.config.ua, "opencode/latest/2.6.6/cli", "v2 UAs track the @opencode/cli release line")
+  })
+
   test("refreshUA leaves custom User-Agents untouched", async () => {
     zp.saveConfig({ autoUA: true, ua: "my-agent/1.0" })
     globalThis.fetch = routeFetch([

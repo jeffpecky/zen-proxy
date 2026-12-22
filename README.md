@@ -117,7 +117,7 @@ OpenCode's free models are served only to the OpenCode CLI itself. Everyone else
 
 Since OpenCode 2, the second one is what a non-CLI client sees — with a `retry-after` window and zero personal usage. It is not your quota: it is the gate's verdict on the request.
 
-zen-proxy sits in front of that gateway and makes your agent's traffic indistinguishable from the CLI's, on three layers — all measured from a byte-capture of a real OpenCode 2.1.4 request.
+zen-proxy sits in front of that gateway and makes your agent's traffic indistinguishable from the CLI's, on three layers — all measured from a byte-capture of a real OpenCode 2.6.6 request.
 
 <details>
 <summary>What it actually changes</summary>
@@ -145,7 +145,7 @@ For replies, one rule: a reply may only carry calls your agent can actually run.
 - **A bare `curl` gets 429/403.** The gateway only answers genuine *agent* traffic (harness preamble, manifest, plausible wire) — every agent above does this; a hand-rolled chat client won't.
 - **Health probes are agent-shaped.** Sync sends each model the same thing a real v2 client sends — harness preamble, OpenCode's manifest, `stream_options`, a real token budget — serially, with a beat between hops (a rapid burst from one identity is blanket-refused), so `ok` means the model actually streamed. A `FreeUsageLimitError` probe never marks a model dead or drops it from your list.
 - **The model you select is the model served.** A failure is returned as that model's own error — the proxy never substitutes another model, same as 9Router.
-- **`agent-tools.json` and `agent-preamble.txt` are captures of OpenCode v2.1.4's request.** If OpenCode changes its harness text or tool schemas, re-capture both from any real request (the gate fingerprints the preamble; the first 139 characters are not enough). The preamble file is plain text; the tools file accepts a bare array or `{"tools":[...]}`.
+- **`agent-tools.json` and `agent-preamble.txt` are captures of OpenCode v2.6.6's request.** If OpenCode changes its harness text or tool schemas, re-capture both from any real request (the gate fingerprints the preamble; the first 139 characters are not enough). The preamble file is plain text; the tools file accepts a bare array or `{"tools":[...]}`.
 </details>
 
 ---
@@ -161,7 +161,7 @@ For replies, one rule: a reply may only carry calls your agent can actually run.
 |---|---|---|
 | `host` / `port` | `127.0.0.1` / `8181` | Bind address (restart required) |
 | `upstream` | `https://opencode.ai/inference/openai/v1` | Zen gateway base (v2; discovery stays on `/inference/v1`) |
-| `ua` / `autoUA` | `opencode/latest/2.1.4/cli` / `true` | The v2 CLI's UA format; auto-tracking skips v2-style UAs (npm only carries 1.x) |
+| `ua` / `autoUA` | `opencode/latest/2.6.6/cli` / `true` | The v2 CLI's UA format; auto-tracking follows `@opencode/cli` for v2 UAs and `opencode-ai` for 1.x |
 | `clientName` / `projectHash` / `tracing` | `cli` / auto / `true` | The v2 identity headers: `x-opencode-client`, `x-opencode-project` (sha1 hex — the install directory's, or the minted pair's project for anonymous callers), `b3`/`traceparent` |
 | `injectSession` | `true` | Mint the session + project pair per caller and rotate both halves together every 30 minutes; a caller's own session/project is forwarded untouched |
 | `agentPreamble` | `""` (= auto) | `""`/`auto` → shipped harness preamble; `off`/`none` → none; other text → used verbatim |
