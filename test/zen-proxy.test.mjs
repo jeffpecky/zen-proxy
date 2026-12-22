@@ -4169,6 +4169,25 @@ describe("install.ps1 config preservation", () => {
       assert.deepEqual(cfg, { user: true, port: 7777 }, "user config must survive reinstall")
     },
   )
+
+  test(
+    "default install path resolves when ZEN_PROXY_DIR is unset",
+    { skip: hasPwsh ? false : "pwsh not available on this host" },
+    () => {
+      const tmp = makeTmp("zp-install-")
+      const src = path.join(tmp, "src")
+      const home = path.join(tmp, "home")
+      fs.mkdirSync(src, { recursive: true })
+      fs.mkdirSync(home, { recursive: true })
+      fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")
+      fs.writeFileSync(path.join(src, "package.json"), JSON.stringify({ name: "stub", version: "1.0.0", private: true }))
+      const env = { ...process.env, HOME: home, TEMP: path.join(tmp, "temp") }
+      delete env.ZEN_PROXY_DIR
+      fs.mkdirSync(env.TEMP, { recursive: true })
+      execFileSync("pwsh", ["-NoProfile", "-File", "install.ps1", "-LocalSrc", src], { env, cwd: REPO_ROOT })
+      assert.ok(fs.existsSync(path.join(home, ".zen-proxy", "zen-proxy.json")), "default install dir is $HOME/.zen-proxy")
+    },
+  )
 })
 
 describe("pinned tool calls on the OpenAI-shaped routes", () => {

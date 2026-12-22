@@ -14,18 +14,18 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell derives $HOME from HOMEDRIVE/HOMEPATH/USERPROFILE and
+# ignores a HOME env var, so a test run that sets HOME=<temp> still got its
+# shims written into the operator's real ~/.local/bin — pointing at the test's
+# throwaway install dir. Respect HOME when set; fall back to USERPROFILE.
+$HomeDir = if ($env:HOME) { $env:HOME.TrimEnd("\") } else { $env:USERPROFILE }
+
 $Repo = $env:ZEN_PROXY_REPO
 if (-not $Repo) { $Repo = "jeffpecky/zen-proxy" }
 $InstallDir = $env:ZEN_PROXY_DIR
 if (-not $InstallDir) { $InstallDir = Join-Path $HomeDir ".zen-proxy" }
 $Port = $env:ZEN_PROXY_PORT
 if (-not $Port) { $Port = "8181" }
-
-# Windows PowerShell derives $HOME from HOMEDRIVE/HOMEPATH/USERPROFILE and
-# ignores a HOME env var, so a test run that sets HOME=<temp> still got its
-# shims written into the operator's real ~/.local/bin — pointing at the test's
-# throwaway install dir. Respect HOME when set; fall back to USERPROFILE.
-$HomeDir = if ($env:HOME) { $env:HOME.TrimEnd("\") } else { $env:USERPROFILE }
 
 function Info($m) { Write-Host $m -ForegroundColor Green }
 function Die($m) { Write-Host $m -ForegroundColor Red; exit 1 }
