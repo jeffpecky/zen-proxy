@@ -1,11 +1,12 @@
 // The chat.completions relays, including the Anthropic translation on the way out.
+import { matchesPin } from "./bridge.mjs"
 import { remapAgentTool } from "./catalogs.mjs"
 import { json } from "./net.mjs"
 import { STOP_REASON } from "./wire/anthropic.mjs"
 import { randomBytes } from "node:crypto"
 import { chatBlockTerminal, chatBlockError, appendSse, flushSse, relayWall, clientGone, markStreamFailure, waitDrain, pinStreamState, rewriteSSE, reasoningText } from "./sse.mjs"
 
-function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = false, pin = null, keepable = null) {
+function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = false, pin = null, keepable = null, callCtx = null) {
   res.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-cache",
@@ -139,9 +140,9 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
                   st.dropped.add(tIndex)
                   continue
                 }
-                const mapped = remapAgentTool(tc.function.name, "{}")
+                const mapped = remapAgentTool(tc.function.name, "{}", callCtx)
                 const resolved = mapped ? mapped.name : tc.function.name
-                if (pin && resolved !== pin) {
+                if (pin && !matchesPin(pin, resolved)) {
                   st.dropped.add(tIndex)
                   continue
                 }
@@ -153,7 +154,7 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
               const blockIndex = st.blocks.has(tIndex) ? st.blocks.get(tIndex).index : takeToolBlock(tIndex)
               if (!st.blocks.has(tIndex)) {
                 const rawName = tc.function?.name ?? "unknown"
-                const mapped = remapAgentTool(rawName, "{}")
+                const mapped = remapAgentTool(rawName, "{}", callCtx)
                 st.blocks.set(tIndex, {
                   index: blockIndex,
                   id: tc.id ?? `toolu_${randomBytes(8).toString("hex")}`,
@@ -188,7 +189,7 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
       for (const t of st.blocks.values()) {
         // Rename the caller's argument keys here too — streamed arguments are
         // accumulated and only emitted at the end of the block.
-        const mapped = remapAgentTool(t.raw, t.args || "{}")
+        const mapped = remapAgentTool(t.raw, t.args || "{}", callCtx)
         const json = mapped ? mapped.args : t.args || "{}"
         emit("content_block_delta", { index: t.index, delta: { type: "input_json_delta", partial_json: json } })
         emit("content_block_stop", { index: t.index })

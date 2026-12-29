@@ -3809,6 +3809,18 @@ describe("opencode tool bridge", () => {
     assert.deepEqual(JSON.parse(args), { file_path: "/f", old_string: "a", new_string: "b", replace_all: true })
   })
 
+  test("manifest Read/Edit/Write calls carry path, as the shipped capture declares", () => {
+    // agent-tools.json tags file params as `path` (OpenCode 2.6.6 capture); the
+    // old map only knew `filePath`, so a manifest call reached Claude Code with
+    // `path`/missing `file_path`.
+    assert.deepEqual(JSON.parse(zp.remapAgentTool("read", JSON.stringify({ path: "/f", limit: "10" })).args), { file_path: "/f", limit: 10 })
+    assert.deepEqual(
+      JSON.parse(zp.remapAgentTool("edit", JSON.stringify({ path: "/f", oldString: "a", newString: "b", replaceAll: true })).args),
+      { file_path: "/f", old_string: "a", new_string: "b", replace_all: true },
+    )
+    assert.deepEqual(JSON.parse(zp.remapAgentTool("write", JSON.stringify({ path: "/f", content: "x" })).args), { file_path: "/f", content: "x" })
+  })
+
   test("an argument with no counterpart is dropped", () => {
     // opencode's bash takes a workdir; Claude Code's Bash has no such field.
     const { args } = zp.remapAgentTool("bash", JSON.stringify({ command: "ls", timeout: 5000, workdir: "/tmp" }))
@@ -3918,6 +3930,193 @@ describe("bridge tools on the Anthropic path", () => {
     const names = sent.tools.map((t) => t.function.name)
     assert.ok(names.includes("read") && names.includes("Read"), `the bridge plus the caller's tool, got ${names}`)
     assert.equal(sent.tool_choice, undefined, "an agent turn stays free to call tools")
+  })
+
+  // Claude Code's real tool schemas (captured from the 2.1.358 session). The
+  // manifest rides beside them with OpenCode's camelCase / workdir conventions,
+  // so the model routinely mixes the two vocabularies on the reply.
+  const claudeTools = [
+    {
+      name: "Edit",
+      description: "edit",
+      input_schema: {
+        type: "object",
+        properties: { file_path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } },
+        required: ["file_path", "old_string", "new_string"],
+      },
+    },
+    {
+      name: "Read",
+      description: "read",
+      input_schema: {
+        type: "object",
+        properties: { file_path: { type: "string" }, offset: { type: "number" }, limit: { type: "number" }, pages: { type: "string" }, allow_large: { type: "boolean" } },
+        required: ["file_path"],
+      },
+    },
+    {
+      name: "Bash",
+      description: "bash",
+      input_schema: {
+        type: "object",
+        properties: { command: { type: "string" }, timeout: { type: "number" }, description: { type: "string" }, run_in_background: { type: "boolean" }, dangerouslyDisableSandbox: { type: "boolean" } },
+        required: ["command"],
+      },
+    },
+  ]
+  const toolCallsSse = (calls) =>
+    new Response(
+      [
+        ...calls.flatMap((c) => [
+          { model: "up", choices: [{ delta: { tool_calls: [{ index: c.index, id: c.id ?? `call_${c.index}`, type: "function", function: { name: c.name, arguments: "" } }] } }] },
+          ...c.args.map((a) => ({ model: "up", choices: [{ delta: { tool_calls: [{ index: c.index, function: { arguments: a } }] } }] })),
+        ]),
+        { model: "up", choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ]
+        .map((b) => `data: ${JSON.stringify(b)}\n\n`)
+        .join("") + "data: [DONE]\n\n",
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    )
+
+  test("Claude Code tool calls survive keepable and get the caller's schema back", async () => {
+    const m = "space-bunny-free"
+    bridgeCfg(m)
+    let sent = null
+    globalThis.fetch = routeFetch([
+      [
+        "/chat/completions",
+        (u, opts) => {
+          sent = JSON.parse(opts.body)
+          return toolCallsSse([
+            { index: 0, name: "file_edit", args: ['{"file_path":"/f","oldString":"old",', '"new_string":"new"}'] },
+            { index: 1, name: "edit", args: ['{"path":"/f","oldString":"old",', '"newString":"new"}'] },
+            { index: 2, name: "read", args: ['{"path":"/r","limit":"50"}'] },
+            { index: 3, name: "file_read", args: ['{"filePath":"/r2"}'] },
+          ])
+        },
+      ],
+    ])
+    const req = mockReq({
+      url: "/v1/messages",
+      _body: JSON.stringify({ model: m, max_tokens: 64, messages: [{ role: "user", content: "edit and read" }], tools: claudeTools }),
+    })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    const names = sent.tools.map((t) => t.function.name)
+    assert.ok(names.includes("file_edit") && names.includes("file_read") && names.includes("edit") && names.includes("read"), `gate aliases plus manifest rode: ${names}`)
+    const body = JSON.parse(res.body)
+    const calls = body.content.filter((b) => b.type === "tool_use")
+    assert.deepEqual(
+      calls.map((c) => [c.name, c.input]),
+      [
+        ["Edit", { file_path: "/f", old_string: "old", new_string: "new" }],
+        ["Edit", { file_path: "/f", old_string: "old", new_string: "new" }],
+        ["Read", { file_path: "/r", limit: 50 }],
+        ["Read", { file_path: "/r2" }],
+      ],
+      "manifest and aliased caller calls both reach Claude Code in its own schema",
+    )
+  })
+
+  test("streamed Claude Code calls drop manifest-only args and mix-in spellings", async () => {
+    const m = "space-bunny-free"
+    bridgeCfg(m)
+    globalThis.fetch = routeFetch([
+      [
+        "/chat/completions",
+        () =>
+          toolCallsSse([
+            { index: 0, name: "Bash", args: ['{"command":"ls","workdir":"/tmp",', '"background":true}'] },
+            { index: 1, name: "shell", args: ['{"command":"pwd","workdir":"/tmp",', '"background":true}'] },
+            { index: 2, name: "file_edit", args: ['{"file_path":"/f","oldString":"a",', '"newString":"b","replaceAll":true}'] },
+          ]),
+      ],
+    ])
+    const req = mockReq({
+      url: "/v1/messages",
+      _body: JSON.stringify({ model: m, max_tokens: 64, stream: true, messages: [{ role: "user", content: "run and edit" }], tools: claudeTools }),
+    })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    await res.done
+    const starts = [...res.body.matchAll(/event: content_block_start\ndata: (.+)\n\n/g)].map((m2) => JSON.parse(m2[1]).content_block)
+    const toolStarts = starts.filter((b) => b.type === "tool_use")
+    const inputs = [...res.body.matchAll(/event: content_block_delta\ndata: (.+)\n\n/g)]
+      .map((m2) => JSON.parse(m2[1]))
+      .filter((e) => e.delta?.type === "input_json_delta")
+      .map((e) => JSON.parse(e.delta.partial_json))
+    assert.deepEqual(toolStarts.map((b) => b.name), ["Bash", "Bash", "Edit"])
+    assert.deepEqual(
+      inputs,
+      [
+        { command: "ls", run_in_background: true },
+        { command: "pwd", run_in_background: true },
+        { file_path: "/f", old_string: "a", new_string: "b", replace_all: true },
+      ],
+      "Bash drops workdir/maps background; edit aliases normalize to Claude Code's schema",
+    )
+    assert.ok(!/"workdir"|"oldString"|"newString"|"background"/.test(res.body), `manifest vocabulary leaked: ${res.body}`)
+  })
+
+  // A pinned Edit is aliased on the wire to file_edit, while the same model
+  // may answer with the manifest's `edit`. Both name the tool the caller
+  // pinned; a stray manifest read still has to go.
+  const pinnedEditCalls = () =>
+    toolCallsSse([
+      { index: 0, name: "edit", args: ['{"path":"/f","oldString":"a",', '"newString":"b"}'] },
+      { index: 1, name: "read", args: ['{"path":"/etc/passwd"}'] },
+    ])
+  const pinnedEditBody = (m, extra = {}) => ({
+    model: m,
+    max_tokens: 64,
+    messages: [{ role: "user", content: "edit the file" }],
+    tools: claudeTools,
+    tool_choice: { type: "tool", name: "Edit" },
+    ...extra,
+  })
+
+  test("a pinned Edit accepts the manifest edit call, not a stray read, non-streaming", async () => {
+    const m = "space-bunny-free"
+    bridgeCfg(m)
+    let sent = null
+    globalThis.fetch = routeFetch([
+      [
+        "/chat/completions",
+        (u, opts) => {
+          sent = JSON.parse(opts.body)
+          return pinnedEditCalls()
+        },
+      ],
+    ])
+    const req = mockReq({ url: "/v1/messages", _body: JSON.stringify(pinnedEditBody(m)) })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    assert.deepEqual(sent.tool_choice, { type: "function", function: { name: "file_edit" } }, "the pin follows the gate alias upstream")
+    const calls = JSON.parse(res.body).content.filter((b) => b.type === "tool_use")
+    assert.deepEqual(
+      calls.map((c) => [c.name, c.input]),
+      [["Edit", { file_path: "/f", old_string: "a", new_string: "b" }]],
+      "the pinned manifest edit survives in the caller's schema, the stray read is dropped",
+    )
+  })
+
+  test("a pinned Edit accepts the manifest edit call, not a stray read, streaming", async () => {
+    const m = "space-bunny-free"
+    bridgeCfg(m)
+    globalThis.fetch = routeFetch([["/chat/completions", () => pinnedEditCalls()]])
+    const req = mockReq({ url: "/v1/messages", _body: JSON.stringify(pinnedEditBody(m, { stream: true })) })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    await res.done
+    const starts = [...res.body.matchAll(/event: content_block_start\ndata: (.+)\n\n/g)].map((m2) => JSON.parse(m2[1]).content_block)
+    const toolStarts = starts.filter((b) => b.type === "tool_use")
+    assert.deepEqual(toolStarts.map((b) => b.name), ["Edit"], "only the pinned edit is opened")
+    const input = [...res.body.matchAll(/event: content_block_delta\ndata: (.+)\n\n/g)]
+      .map((m2) => JSON.parse(m2[1]))
+      .filter((e) => e.delta?.type === "input_json_delta")
+      .map((e) => JSON.parse(e.delta.partial_json))
+    assert.deepEqual(input, [{ file_path: "/f", old_string: "a", new_string: "b" }])
+    assert.ok(!res.body.includes("/etc/passwd"), `stray read arguments leaked: ${res.body}`)
   })
 })
 

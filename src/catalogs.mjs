@@ -73,16 +73,102 @@ function loadShippedModels() {
 const AGENT_TOOLS_PATH = process.env.ZEN_PROXY_AGENT_TOOLS || path.join(__dirname, "agent-tools.json")
 
 const AGENT_TOOL_MAP = {
-  read: { name: "Read", args: { filePath: "file_path" } },
-  edit: { name: "Edit", args: { filePath: "file_path", oldString: "old_string", newString: "new_string", replaceAll: "replace_all" } },
-  write: { name: "Write", args: { filePath: "file_path" } },
+  // `path` is the field name in the shipped OpenCode 2.6.6 capture (older
+  // captures used `filePath`); both map to Claude Code's `file_path`.
+  read: { name: "Read", args: { path: "file_path", filePath: "file_path" } },
+  edit: {
+    name: "Edit",
+    args: { path: "file_path", filePath: "file_path", oldString: "old_string", newString: "new_string", replaceAll: "replace_all" },
+  },
+  write: { name: "Write", args: { path: "file_path", filePath: "file_path" } },
   // null means "this argument has no counterpart on the caller's tool; drop it".
-  bash: { name: "Bash", args: { workdir: null } },
+  bash: { name: "Bash", args: { workdir: null, background: "run_in_background" } },
   // v2 renamed the shell tool; callers still see `Bash`.
-  shell: { name: "Bash", args: { workdir: null } },
+  shell: { name: "Bash", args: { workdir: null, background: "run_in_background" } },
   grep: { name: "Grep", args: {} },
   glob: { name: "Glob", args: {} },
   list: { name: "LS", args: {} },
+}
+
+// Caller-facing Claude Code tools whose argument vocabulary overlaps the
+// manifest's. The model sees both declarations side by side (Claude Code's
+// `Edit` alongside the manifest's `edit`), so a reply regularly mixes the two:
+// `oldString` on an Edit call, `workdir`/`background` on Bash, `path`/`filePath`
+// where Claude Code wants `file_path`. Normalize a call to the caller's schema
+// instead of letting the client reject it as an unexpected parameter.
+const CALLER_TOOL_ALIASES = {
+  Read: { path: "file_path", filePath: "file_path" },
+  Edit: {
+    path: "file_path",
+    filePath: "file_path",
+    oldString: "old_string",
+    newString: "new_string",
+    replaceAll: "replace_all",
+  },
+  Write: { path: "file_path", filePath: "file_path" },
+  Bash: { workdir: null, background: "run_in_background" },
+  Grep: { include: "glob", limit: "head_limit" },
+  Glob: {},
+}
+
+// Declared parameters of the tools the caller sent, keyed by their original
+// names (captured before the gate's aliasing renames Edit -> file_edit).
+function callerToolSchemas(tools) {
+  const schemas = new Map()
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    const name = tool?.function?.name ?? tool?.name
+    if (typeof name !== "string" || !name) continue
+    const params = tool?.function?.parameters ?? tool?.input_schema ?? tool?.parameters
+    const props = params?.properties
+    const keys = props && typeof props === "object" && !Array.isArray(props) ? Object.keys(props) : []
+    schemas.set(name, new Set(keys))
+  }
+  return schemas
+}
+
+function parseToolArgs(rawArgs) {
+  try {
+    const args = typeof rawArgs === "string" ? JSON.parse(rawArgs || "{}") : rawArgs ?? {}
+    return args && typeof args === "object" && !Array.isArray(args) ? args : {}
+  } catch {
+    return {}
+  }
+}
+
+// Rewrite a reply's arguments into the caller's declared shape:
+//   - fill missing canonical keys from the manifest spellings above
+//   - drop arguments the caller's schema does not declare (when it declares any)
+//   - coerce/sanitize Read's numeric fields
+function normalizeCallerArgs(canonicalName, rawArgs, props) {
+  const args = parseToolArgs(rawArgs)
+  const aliases = CALLER_TOOL_ALIASES[canonicalName] ?? {}
+  const wanted = props instanceof Set && props.size ? props : null
+  const out = {}
+  // Keys already canonical and declared by the caller win over aliases. A
+  // manifest-only spelling is dropped when the caller does not declare it, but
+  // a caller that really declares e.g. `workdir` keeps it.
+  for (const [k, v] of Object.entries(args)) {
+    if (Object.prototype.hasOwnProperty.call(aliases, k)) {
+      const to = aliases[k]
+      if (to === null) {
+        if (wanted && wanted.has(k)) out[k] = v
+      } else if (wanted && wanted.has(k) && !wanted.has(to)) {
+        out[k] = v
+      }
+      continue
+    }
+    if (wanted && !wanted.has(k)) continue
+    out[k] = v
+  }
+  for (const [from, to] of Object.entries(aliases)) {
+    if (!Object.prototype.hasOwnProperty.call(args, from)) continue
+    if (to === null) continue
+    if (wanted && !wanted.has(to)) continue
+    if (Object.prototype.hasOwnProperty.call(out, to)) continue
+    out[to] = args[from]
+  }
+  if (canonicalName === "Read") sanitizeReadArgs(out)
+  return out
 }
 
 let agentToolsCache = null
@@ -102,16 +188,25 @@ function loadAgentTools() {
 }
 
 
-// An opencode tool call rewritten as the caller's tool call.
-function remapAgentTool(name, rawArgs) {
+// An opencode (or caller-alias) tool call rewritten as the caller's tool call.
+// `ctx` carries the caller's declared schemas and gate aliases for this request;
+// without it the manifest table alone is applied (legacy/direct callers).
+function remapAgentTool(name, rawArgs, ctx = null) {
   const spec = AGENT_TOOL_MAP[name]
-  if (!spec) return null
-  let args = {}
-  try {
-    args = typeof rawArgs === "string" ? JSON.parse(rawArgs || "{}") : rawArgs ?? {}
-  } catch {
-    args = {}
+  const aliasOf = ctx?.aliases?.get?.(name) ?? null
+  const canonical = spec ? spec.name : aliasOf ?? (ctx?.schemas?.has?.(name) ? name : null)
+  if (!canonical) return null
+  const known = Object.prototype.hasOwnProperty.call(CALLER_TOOL_ALIASES, canonical)
+  if (!spec && !known) return null
+  if (known && ctx) {
+    // Preserve the wire name for a gate alias (`file_edit` -> restored to
+    // `Edit` by restoreToolNames, and matched by any pin naming the alias).
+    const target = spec ? spec.name : name
+    const props = ctx.schemas?.get?.(aliasOf ?? canonical) ?? ctx.schemas?.get?.(canonical)
+    return { name: target, args: JSON.stringify(normalizeCallerArgs(canonical, rawArgs, props)) }
   }
+  if (!spec) return null
+  const args = parseToolArgs(rawArgs)
   const out = {}
   for (const [k, v] of Object.entries(args)) {
     if (k in spec.args) {
@@ -471,6 +566,7 @@ export {
   AGENT_TOOL_MAP,
   agentToolsCache,
   loadAgentTools,
+  callerToolSchemas,
   remapAgentTool,
   FINGERPRINT_TOOL_NAMES,
   fingerprintDefinition,

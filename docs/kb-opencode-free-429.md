@@ -460,6 +460,59 @@ manifest) and strip stray tool calls from the reply. Normal coding requests keep
 their tools. Tests live under `describe("title-generation lane carries no
 tools ...")`.
 
+## Claude Code tool-schema mismatches on the Anthropic path (2026-12-29)
+
+Claude Code 2.1.358 sessions showed `InputValidationError: Edit failed ...
+required parameter old_string missing / unexpected parameter oldString` and
+`Bash failed ... unexpected parameter workdir`, plus repeated empty assistant
+turns (thinking only, `stop_reason:end_turn`) followed by
+`[Your previous response had no visible output...]`.
+
+Root causes (session `330d8b77` JSONL + unit replay):
+
+- The Anthropic route sends OpenCode's manifest beside Claude Code's tools, and
+  the gate aliases `Edit` -> `file_edit`, `Read` -> `file_read`. The model mixes
+  the two vocabularies (`edit` with `path,oldString,newString`, `file_edit` with
+  `file_path,oldString,new_string`, `Bash`/`shell` with `workdir`/`background`).
+- `remapAgentTool()` only knew manifest names, so aliases and caller names
+  passed bad args through untouched. `AGENT_TOOL_MAP` also still expected
+  `filePath`, while the shipped 2.6.6 capture uses `path`; `shell`/`bash`
+  dropped `workdir` but kept manifest-only `background`.
+- `keepableFor()` was built after `Edit`/`Read` were aliased to
+  `file_edit`/`file_read`, so manifest `edit`/`read` calls mapped to `Edit`/
+  `Read`, looked unoffered, and were dropped - producing thinking-only turns and
+  the empty-output loop.
+- A pinned `Edit` is retargeted to `file_edit` on the wire, while the model can
+  answer with the manifest `edit`; exact-name pin filtering dropped the
+  legitimate call.
+
+Fix:
+
+- `AGENT_TOOL_MAP` learns `path` for `read`/`edit`/`write` and maps `background`
+  -> `run_in_background` for `bash`/`shell`. `CALLER_TOOL_ALIASES` +
+  `callerToolSchemas()` + `normalizeCallerArgs()` normalize both manifest and
+  gated-alias/caller calls against the caller's declared parameter names,
+  dropping undeclared manifest-only keys (while preserving a key the caller
+  really declares) and numeric-sanitizing Read.
+- `remapAgentTool(name, args, callCtx)` handles `file_edit`/`file_read` and
+  caller tools; `callCtx` is threaded through `handleMessages`,
+  `chatToAnthropic`, and `relayAnthropicStream` (name check at stream start and
+  final argument emission).
+- `keepableFor(tools, viaMap, aliases)` adds gated alias originals to the
+  offered set; `pinMatcher()`/`matchesPin()` compare caller-visible identities
+  across alias + manifest spellings so a pinned `Edit` accepts `file_edit` or
+  manifest `edit` while stray `read` calls are still filtered.
+- Tests: "manifest Read/Edit/Write calls carry path", "Claude Code tool calls
+  survive keepable and get the caller's schema back", "streamed Claude Code
+  calls drop manifest-only args and mix-in spellings", and the pinned Edit
+  streaming/non-streaming cases.
+
+Verified 2026-12-29: full `node --test test/zen-proxy.test.mjs` = 445 tests,
+442 pass, 0 fail, 3 skipped; `npm run check` exit 0; live `/v1/messages` with
+Claude Code tool schemas returned 200 with valid `Edit` args in both stream and
+non-stream shape; a real headless Claude Code 2.1.358 session through
+`zen-claude` edited its temp file (`alpha` -> `gamma`) and ended `DONE`.
+
 ## A/B body files kept for re-verification
 
 `$env:TEMP\` — `repro2` (minimal pass), `v_bare` / `v_generic` (pass family),

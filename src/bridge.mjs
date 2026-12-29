@@ -73,11 +73,21 @@ function agentToolsFor(callerToolNames) {
 // their tools in Anthropic shape, and a stray call would arrive under the
 // renamed official name. `anthropicToChatBody()` merges the manifest first for
 // the gate; this keeps the reply side honest.
-function keepableFor(tools, viaMap = false) {
+function keepableFor(tools, viaMap = false, aliases = null) {
   if (!config.agentTools) return null
   if (!Array.isArray(tools) || !tools.length) return null
   const offered = new Set(tools.map((t) => t?.function?.name ?? t?.name).filter(Boolean))
   if (!offered.size) return null
+  // The gate aliases rename caller tools before this runs (Edit -> file_edit,
+  // Read -> file_read). The caller still offered the original tool, so a
+  // manifest call mapped to it (edit -> Edit, read -> Read) stays runnable
+  // instead of being dropped into an empty turn.
+  if (aliases instanceof Map) {
+    for (const [alias, original] of aliases) {
+      if (alias) offered.add(alias)
+      if (original) offered.add(original)
+    }
+  }
   return viaMap ? (raw) => offered.has(AGENT_TOOL_MAP[raw]?.name ?? raw) : (raw) => offered.has(raw)
 }
 
@@ -86,6 +96,29 @@ function pinnedToolName(toolChoice) {
   if (!toolChoice || typeof toolChoice !== "object") return null
   const fn = toolChoice.function ?? toolChoice
   return typeof fn?.name === "string" && fn.name ? fn.name : null
+}
+
+
+// A reply can name the pinned tool three ways: the gate alias on the wire
+// (`file_edit`), the caller's original name (`Edit`), or the manifest's
+// equivalent (`edit`). Compare them by the caller-visible identity the alias
+// map and the manifest table agree on, so a pinned Edit accepts the manifest
+// edit call while a stray read still fails the pin.
+function canonicalPinName(name, aliases = null) {
+  if (typeof name !== "string") return name
+  const original = aliases?.get?.(name) ?? name
+  return AGENT_TOOL_MAP[original]?.name ?? original
+}
+
+function pinMatcher(pinned, aliases = null) {
+  if (!pinned) return null
+  const wanted = canonicalPinName(pinned, aliases)
+  return (name) => typeof name === "string" && canonicalPinName(name, aliases) === wanted
+}
+
+function matchesPin(pin, name) {
+  if (typeof pin === "function") return !!pin(name)
+  return name === pin
 }
 
 
@@ -167,6 +200,8 @@ export {
   agentToolsFor,
   keepableFor,
   pinnedToolName,
+  pinMatcher,
+  matchesPin,
   renameHistoryCalls,
   aliasGatedTools,
   restoreToolNames,

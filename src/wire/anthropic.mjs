@@ -1,6 +1,6 @@
 // Anthropic Messages <-> OpenAI chat.completions translation.
 import { randomBytes } from "node:crypto"
-import { gateBridgeTools } from "../bridge.mjs"
+import { gateBridgeTools, matchesPin } from "../bridge.mjs"
 import { applyFingerprintTools, remapAgentTool } from "../catalogs.mjs"
 import { bridgePreamble } from "../preamble.mjs"
 import { textOf } from "../util.mjs"
@@ -210,7 +210,7 @@ function parseToolArgs(args) {
 const STOP_REASON = { stop: "end_turn", length: "max_tokens", tool_calls: "tool_use", function_call: "tool_use", content_filter: "end_turn" }
 
 
-function chatToAnthropic(content, requested, servedBy, pin = null) {
+function chatToAnthropic(content, requested, servedBy, pin = null, callCtx = null) {
   const msg = content?.choices?.[0]?.message ?? {}
   const blocks = []
   if (msg.reasoning_content) blocks.push({ type: "thinking", thinking: msg.reasoning_content, signature: "" })
@@ -219,12 +219,12 @@ function chatToAnthropic(content, requested, servedBy, pin = null) {
   for (const tc of msg.tool_calls ?? []) {
     // A call to an opencode bridge tool comes back under opencode's name; give
     // the caller back the tool it actually offered.
-    const mapped = remapAgentTool(tc?.function?.name ?? tc?.name, tc?.function?.arguments ?? tc?.arguments)
+    const mapped = remapAgentTool(tc?.function?.name ?? tc?.name, tc?.function?.arguments ?? tc?.arguments, callCtx)
     const name = mapped ? mapped.name : (tc?.function?.name ?? tc?.name ?? "unknown")
     // The pin is not enforcement: the provider may answer a pinned request with
     // a call the caller never offered (the injected stub `read` included). A
     // pinned reply keeps the pinned call and nothing else.
-    if (pin && name !== pin) continue
+    if (pin && !matchesPin(pin, name)) continue
     blocks.push({
       type: "tool_use",
       id: tc?.id ?? `toolu_${randomBytes(8).toString("hex")}`,

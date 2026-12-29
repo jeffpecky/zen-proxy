@@ -1,6 +1,6 @@
 // The inference routes: /v1/messages and /v1/chat|/v1/responses.
-import { aliasGatedTools, gateBridgeTools, isTitleGenerationSystem, isTitleGenerationText, keepableFor, pinnedToolName, restoreToolNames } from "../bridge.mjs"
-import { applyFingerprintTools } from "../catalogs.mjs"
+import { aliasGatedTools, gateBridgeTools, isTitleGenerationSystem, isTitleGenerationText, keepableFor, pinMatcher, pinnedToolName, restoreToolNames } from "../bridge.mjs"
+import { applyFingerprintTools, callerToolSchemas } from "../catalogs.mjs"
 import { config, maskKey } from "../config.mjs"
 import { zenHeaders } from "../headers.mjs"
 import { log } from "../log.mjs"
@@ -36,6 +36,10 @@ async function handleMessages(req, res) {
     return json(res, e.status, e.body)
   }
 
+  // Capture the caller's declared parameters under the original tool names
+  // before aliasGatedTools rewrites Edit/Read for the wire; the reply layer
+  // normalizes mixed-in manifest argument names against them.
+  const toolSchemas = callerToolSchemas(body.tools)
   // Anthropic-shaped tools are {name, input_schema}; the gate only reads the
   // declared name, so the same rename covers this leg.
   const gatedTools = aliasGatedTools(body)
@@ -43,6 +47,7 @@ async function handleMessages(req, res) {
     restoreToolNames(res, gatedTools)
     log(`   declared tool name "${[...gatedTools.values()].join('", "')}" is gated by the free tier — sent as ${[...gatedTools.keys()].join(", ")}`)
   }
+  const callCtx = { schemas: toolSchemas, aliases: gatedTools }
   const { requested, candidates } = resolveModel(body.model)
   const isStream = !!body.stream
   // The credential decision (including `x-api-key`) lives entirely in
@@ -77,8 +82,8 @@ async function handleMessages(req, res) {
   // provider ignores the pin sometimes, and stray manifest calls (the
   // injected `read` included) are tools the caller cannot meaningfully run.
   // The relay layers keep the pinned call and drop the rest.
-  const keepable = bridged ? null : keepableFor(body?.tools, true)
-  const pinned = bridged ? null : pinnedToolName(body.tool_choice)
+  const keepable = bridged ? null : keepableFor(body?.tools, true, gatedTools)
+  const pinned = bridged ? null : pinMatcher(pinnedToolName(body.tool_choice), gatedTools)
   let pin = pinned
   for (const model of candidates) {
     // A model whose tool_choice is demoted upstream will not honour the pin, so
@@ -137,7 +142,7 @@ async function handleMessages(req, res) {
           // the pump is done — measured as process-level "TypeError:
           // terminated" noise. Sink the promise; the log guard stays for real
           // surprises.
-          relayAnthropicStream(req, res, chunks, requested, model, bridged, pin, keepable).catch(() => {})
+          relayAnthropicStream(req, res, chunks, requested, model, bridged, pin, keepable, callCtx).catch(() => {})
           res.on("finish", () => {
             // A relay that died mid-reply (in-band `error` event) is recorded as
             // the failure it was, not as a clean 200 (see markStreamFailure).
@@ -151,7 +156,7 @@ async function handleMessages(req, res) {
           const shaped = stripUnpinnedCalls(stripToolCalls(format === "responses" ? responsesToChat(content, requested, model) : content, bridged), pin, keepable)
           recordReq(req, requested, Date.now() - start, 200)
           recordObserved(model, true)
-          return json(res, 200, chatToAnthropic(shaped, requested, model, pin))
+          return json(res, 200, chatToAnthropic(shaped, requested, model, pin, callCtx))
         } catch (err) {
           // Upstream said OK but the reply never arrived whole (a mid-stream
           // error chunk, a cut, a hang-abort). Nothing reached the client yet,
@@ -359,7 +364,7 @@ async function handleChat(req, res, responsesRoute = false) {
   // equivalent for — the relay layers drop those. The title lane always strips
   // calls: no tools were sent, so nothing the model emits is runnable.
   const bridged = titleOnly || (bridge.length > 0 && !callerTools.length)
-  const keepable = bridged ? null : keepableFor(callerTools, false)
+  const keepable = bridged ? null : keepableFor(callerTools, false, gatedTools)
   for (const model of candidates) {
     // A model whose tool_choice is demoted upstream will not honour the pin, so
     // the reply filter that keeps only the pinned call must be off for it —

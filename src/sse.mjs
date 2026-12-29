@@ -2,6 +2,7 @@
 // and the pure shaping both relay families share (call arguments, pinned deltas,
 // SSE block rewriting). Shared here so the two relay modules never import each
 // other.
+import { matchesPin } from "./bridge.mjs"
 import { config } from "./config.mjs"
 import { usageToChat } from "./wire/responses.mjs"
 import { randomBytes } from "node:crypto"
@@ -484,7 +485,7 @@ function stripUnpinnedCalls(content, pin, keepable = null) {
     const body = choice?.message ?? choice?.delta
     if (Array.isArray(body?.tool_calls) && body.tool_calls.length) {
       const nameOf = (tc) => tc?.function?.name ?? tc?.name
-      const keep = pin ? (tc) => nameOf(tc) === pin : (tc) => keepable(nameOf(tc))
+      const keep = pin ? (tc) => matchesPin(pin, nameOf(tc)) : (tc) => keepable(nameOf(tc))
       const kept = body.tool_calls.filter(keep)
       if (kept.length) body.tool_calls = kept
       else delete body.tool_calls
@@ -531,7 +532,7 @@ function filterPinnedDelta(parsed, pinState) {
         const idx = tc?.index ?? 0
         if (tc?.function?.name) {
           if (pinState.pin) {
-            if (tc.function.name === pinState.pin) {
+            if (matchesPin(pinState.pin, tc.function.name)) {
               if (!s.renumber.has(idx)) s.renumber.set(idx, s.count++)
               s.kept = true
             } else {
