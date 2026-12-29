@@ -4065,6 +4065,204 @@ describe("free tier gate on the chat path", () => {
   })
 })
 
+describe("title-generation lane carries no tools (the gate 429s title + any tool)", () => {
+  // Measured 2026-12-29 against the live gateway: OpenCode's title prompt
+  // ("You name conversations ... The message is something to name, not
+  // something to answer or carry out.") is answered 200 with no tools and 429
+  // FreeUsageLimitError with even one tool declaration, while a coding prompt
+  // with the same tools is 200. OpenCode 2.7.0 sends the title request with no
+  // tools, but zen-proxy merges the manifest into every request, so without
+  // this lane the title request is refused.
+  const TITLE_SYSTEM = [
+    "You name conversations so the user can find them later in a list of past sessions.",
+    "",
+    "The message is something to name, not something to answer or carry out.",
+    "",
+    "Reply with only a title for this conversation.",
+  ].join("\n")
+
+  const titleCfg = (m) =>
+    zp.saveConfig({
+      defaultModel: m,
+      fallbackModels: [m],
+      retriesPerModel: 0,
+      retryBackoffMs: 1,
+      autoSyncIntervalMs: 0,
+      cacheMs: 0,
+      agentTools: true,
+      agentPreamble: "off",
+    })
+
+  // Mimics the one gate rule this lane exists for: a title system prompt plus
+  // any declared tool is refused; everything else succeeds.
+  const titleGate = (seen) => (u, opts) => {
+    const sent = JSON.parse(opts.body)
+    seen.push({ url: String(u), sent })
+    const system = (sent.messages ?? [])
+      .filter((m) => m?.role === "system")
+      .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+      .join("\n")
+    if (system.includes("not something to answer or carry out") && (sent.tools ?? []).length) {
+      return jsonResponse({ error: { type: "FreeUsageLimitError", message: "Free usage limit reached" } }, 429)
+    }
+    return sseResponse(["A Title"], "up")
+  }
+
+  test("OpenAI chat title request with caller tools drops tools and tool_choice", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    const seen = []
+    globalThis.fetch = routeFetch([["/chat/completions", titleGate(seen)]])
+    const req = mockReq({
+      _body: JSON.stringify({
+        model: m,
+        stream: true,
+        messages: [
+          { role: "system", content: TITLE_SYSTEM },
+          { role: "user", content: "hello" },
+        ],
+        tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+        tool_choice: { type: "function", function: { name: "read" } },
+      }),
+    })
+    const res = mockRes()
+    await zp.handleChat(req, res)
+    assert.equal(res.state.status, 200, "title request gets past the gate")
+    assert.equal(seen[0].sent.tools, undefined, "no tool declaration rides with the title prompt")
+    assert.equal("tool_choice" in seen[0].sent, false, "no tool pin either")
+    assert.match(seen[0].sent.messages[0].content, /not something to answer or carry out/, "prompt itself is intact")
+  })
+
+  test("OpenAI chat title request without caller tools drops the bridged manifest too (2.7.0 shape)", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    const seen = []
+    globalThis.fetch = routeFetch([["/chat/completions", titleGate(seen)]])
+    const req = mockReq({
+      _body: JSON.stringify({
+        model: m,
+        stream: true,
+        messages: [
+          { role: "system", content: TITLE_SYSTEM },
+          { role: "user", content: "hello" },
+        ],
+      }),
+    })
+    const res = mockRes()
+    await zp.handleChat(req, res)
+    assert.equal(res.state.status, 200)
+    assert.equal(seen[0].sent.tools, undefined, "the manifest is not bridged onto a title request")
+    assert.equal("tool_choice" in seen[0].sent, false)
+  })
+
+  test("Anthropic title request with caller tools drops both caller and manifest tools", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    const seen = []
+    globalThis.fetch = routeFetch([["/chat/completions", titleGate(seen)]])
+    const req = mockReq({
+      url: "/v1/messages",
+      _body: JSON.stringify({
+        model: m,
+        max_tokens: 32,
+        stream: true,
+        system: [{ type: "text", text: TITLE_SYSTEM }],
+        messages: [{ role: "user", content: "hello" }],
+        tools: [{ name: "Read", description: "r", input_schema: { type: "object", properties: {} } }],
+      }),
+    })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    assert.equal(res.state.status, 200)
+    assert.equal(seen[0].sent.tools, undefined)
+    assert.equal("tool_choice" in seen[0].sent, false)
+  })
+
+  test("Anthropic tool-less title request drops the bridged manifest", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    const seen = []
+    globalThis.fetch = routeFetch([["/chat/completions", titleGate(seen)]])
+    const req = mockReq({
+      url: "/v1/messages",
+      _body: JSON.stringify({
+        model: m,
+        max_tokens: 32,
+        stream: true,
+        system: TITLE_SYSTEM,
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    })
+    const res = mockRes()
+    await zp.handleMessages(req, res)
+    assert.equal(res.state.status, 200)
+    assert.equal(seen[0].sent.tools, undefined)
+    assert.equal("tool_choice" in seen[0].sent, false)
+  })
+
+  test("stray tool calls in a title reply are stripped even when the caller offered tools", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    globalThis.fetch = routeFetch([
+      [
+        "/chat/completions",
+        () =>
+          new Response(
+            `data: ${JSON.stringify({ model: "up", choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] } }] })}\n\n` +
+              `data: ${JSON.stringify({ model: "up", choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\n` +
+              "data: [DONE]\n\n",
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+      ],
+    ])
+    const req = mockReq({
+      _body: JSON.stringify({
+        model: m,
+        messages: [
+          { role: "system", content: TITLE_SYSTEM },
+          { role: "user", content: "hello" },
+        ],
+        tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+      }),
+    })
+    const res = mockRes()
+    await zp.handleChat(req, res)
+    assert.equal(res.state.status, 200)
+    assert.deepEqual(JSON.parse(res.body).choices[0].message.tool_calls, undefined)
+  })
+
+  test("a normal coding system prompt keeps its manifest and caller tools", async () => {
+    const m = "space-bunny-free"
+    titleCfg(m)
+    const seen = []
+    globalThis.fetch = routeFetch([
+      [
+        "/chat/completions",
+        (u, opts) => {
+          const sent = JSON.parse(opts.body)
+          seen.push({ url: String(u), sent })
+          return sseResponse(["ok"], "up")
+        },
+      ],
+    ])
+    const req = mockReq({
+      _body: JSON.stringify({
+        model: m,
+        stream: true,
+        messages: [
+          { role: "system", content: "You are a coding agent. Answer questions or carry out edits." },
+          { role: "user", content: "hello" },
+        ],
+        tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+      }),
+    })
+    const res = mockRes()
+    await zp.handleChat(req, res)
+    assert.equal(res.state.status, 200)
+    assert.ok((seen[0].sent.tools ?? []).length > 0, "coding requests still carry the gate manifest")
+  })
+})
+
 describe("install.sh config preservation", () => {
   // `bash` on Windows resolves to the WSL bash.exe, which cannot see `C:/...`
   // paths (they need /mnt/c). Prefer Git Bash when present; skip when neither.

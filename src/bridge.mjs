@@ -2,6 +2,7 @@
 // caller's tools, and foreign tool names aliased away.
 import { AGENT_TOOL_MAP, FOREIGN_GATE_TOOL_ALIASES, GATED_TOOL_RE, aliasToolsInPlace, loadAgentTools } from "./catalogs.mjs"
 import { config } from "./config.mjs"
+import { textOf } from "./util.mjs"
 
 
 // The gate takes requests that carry opencode's manifest; callers with none of
@@ -12,6 +13,28 @@ import { config } from "./config.mjs"
 // the caller's equivalents; un-mappable ones (question, subagent, …) never ride.
 function gateBridgeTools() {
   return config.agentTools ? loadAgentTools() : []
+}
+
+
+// OpenCode's title-generation prompt is refused with 429 FreeUsageLimitError
+// whenever ANY tool is declared alongside it (measured 2026-12-29 against the
+// live gateway: the title prompt alone is 200; with one manifest or caller tool
+// it is 429; a coding prompt with the same tools is 200). The trigger is the
+// sentence below: dropping it or rewording "or carry out" lets the same body
+// pass. Title requests answer with text, so tools and tool_choice are dropped
+// for this lane and stray calls are stripped from the reply.
+const TITLE_GATE_SENTENCE = "The message is something to name, not something to answer or carry out."
+
+function isTitleGenerationText(text) {
+  return typeof text === "string" && text.includes(TITLE_GATE_SENTENCE)
+}
+
+function isTitleGenerationSystem(messages) {
+  if (!Array.isArray(messages)) return false
+  for (const m of messages) {
+    if (m?.role === "system" && isTitleGenerationText(textOf(m.content))) return true
+  }
+  return false
 }
 
 
@@ -139,6 +162,8 @@ function restoreToolNames(res, map) {
 
 export {
   gateBridgeTools,
+  isTitleGenerationText,
+  isTitleGenerationSystem,
   agentToolsFor,
   keepableFor,
   pinnedToolName,

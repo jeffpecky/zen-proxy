@@ -154,10 +154,33 @@ dedupe (`systemText.includes("<env>")`) means **your** text is sent verbatim
 while a body without it gets the injected one. Always verify the wire row for
 what actually left the building.
 
+### Step 3b — bisecting a tool-name gate (inherited from 9router, 2026-11-09)
+
+Tool names interact, so a naive halving bisect can blame the wrong tool. Use:
+
+1. **Incremental width scan.** Send `tools[0..n]` for n stepping through the real
+   client's list (e.g. 10, 20, 24, 26, 28, 30, 32, 33, 34), with a known-pass
+   control body before every probe. The first n that flips is the culprit.
+2. **Single-name isolation.** Send 2–3 known-good names + the suspect, plus
+   spelling variants (`subagent_fork` / `subagentfork` / `subagent-fork` /
+   `SUBAGENT_FORK`). This separates a name gate from a count/size/schema gate.
+3. **Leave-one-out at full width.** Drop each name from the full list. If two
+   different drops both pass, it is a **combination marker** — neither name is
+   guilty alone.
+4. **Pairwise confirmation.** Send the suspects alone, then the pair, then a
+   known-good control pair. Swap schemas for trivial stubs: still 429 means the
+   names alone trigger it.
+
+A drained control mid-run means the bucket is spent, not that the tool passed.
+Stop and re-verify in a fresh window.
+
 ### Step 4 — verify precisely
 
 Re-run Step 1 repro + controls after every change. Live acceptance is the only
 arbiter: a green unit test proves wiring, not that the upstream agrees.
+For zen-proxy that means replaying captured bodies against a spare-port instance
+with the real upstream, then a real `opencode run`; unit tests alone are not
+live acceptance.
 
 ---
 
@@ -257,7 +280,48 @@ egress to condemn. It is opt-in (`RELAY_SIGNAL_TOKEN` unset ⇒ no request is
 made), fire-and-forget, never delays or alters the caller's response, and names
 only this client — never a lane.
 
-## Epoch 4 findings (2026-11-17 — the name+schema gate)
+## Epoch 3 findings (inherited from 9router, 2026-11-09 — the tool-name gate)
+
+Before the name+schema rule came the pure tool-name gate, measured on DeepSeek
+Harness traffic through 9router:
+
+| Marker | Trigger | Evidence |
+|---|---|---|
+| Single name | `subagent_fork` | 27 tools → 200; adding `subagent_fork` as #28 → **429** |
+| Combination | `read_image` **+** `working_directory` | each alone → 200; both → **429**; renaming either → 200 |
+| Earlier single name | `ReportFindings` (beside `ScheduleWakeup` / `DeferredToolPlaceholder`) | rename → 200 |
+
+The gate reads **spelling, not token**: `subagentfork` and `subagent-fork` pass
+where `subagent_fork` and `SUBAGENT_FORK` fail, and an alias must never *contain*
+the original spelling (`reportfindings_client` still 429s). The same rule is why
+renaming one half of a combination pair is enough to pass, but both should stay
+aliased so the pair cannot re-form.
+
+Fix lives in `FOREIGN_GATE_TOOL_ALIASES` in `src/catalogs.mjs` and is applied by
+`aliasToolsInPlace()` (with the rename restored on the reply and retargeted on
+`tool_choice` / history by `src/bridge.mjs`):
+
+```js
+FOREIGN_GATE_TOOL_ALIASES = new Map([
+  ["ReportFindings", "review_findings"],
+  ["subagent_fork", "subagent_run"],
+  ["read_image", "view_image"],
+  ["working_directory", "current_directory"],
+])
+```
+
+This is a denylist that must grow with the gate; a combination marker is
+invisible to single-name bisecting, so when the boundary moves re-run the width
+scan and leave-one-out (Step 3b).
+
+> 9router-specific operations from the original KB (its `requestDetails` SQLite
+> observability, `chunks/2380.js`/`5330.js` bundle patching, port 20128
+> executor details and vitest suite) stay in
+> `9router - Copy/docs/kb-opencode-free-429.md`. zen-proxy has no DB or bundle:
+> capture wire bodies with a local recorder or a spare-port proxy instance, and
+> verify with `node --test test/zen-proxy.test.mjs`.
+
+## Epoch 4 findings (2026-11-17 - the name+schema gate)
 
 Claude Code 429s again while OpenCode passes, on both proxies, same minute. Body
 diff isolates it to `tools[]`; a body with the CC system/messages and opencode's
@@ -365,6 +429,36 @@ for Epoch 4. All bodies/scripts below live in `$env:TEMP\opencode\`.
   the aliasing and the near-miss guard.
 - Live acceptance: replay the captured CC body through the real-upstream
   instance → 200, control before and after, then one real Claude Code prompt.
+
+## Epoch 5 findings (2026-12-29 — the title-prompt + tools gate)
+
+A different 429 appeared on OpenCode's **title-generation** lane while ordinary
+coding requests passed on the same session and model. Reproduced on the live
+upstream with the captured OpenCode 2.5.1 bodies (`body0` = title, `body1` =
+main):
+
+| Outgoing body | Result |
+|---|---|
+| OpenCode title prompt + any tool declaration (1, 6 or 12 tools) | **429** |
+| OpenCode title prompt with **no** tools | 200 |
+| Coding prompt + the same 6 or 12 tools | 200 |
+| Title prompt with the trigger sentence reworded/removed, + tools | 200 |
+
+The gate triggers when the title system prompt contains the sentence
+`The message is something to name, not something to answer or carry out.`
+while `tools[]` is non-empty — any tool (manifest or caller) is enough. The
+same sentence on a coding prompt with tools is 200. OpenCode 2.7.0 already sends
+title requests with no tools (`context.request.title()` uses
+`{definitions: []}`), but zen-proxy's blanket manifest bridge re-added tools to
+every request, so both 2.5.1 (6 caller tools) and 2.7.0 (0 caller tools) title
+requests hit the gate.
+
+Fix: `isTitleGenerationSystem()` / `isTitleGenerationText()` in `src/bridge.mjs`
+detect the trigger in the system text; both `/v1/chat|/responses` and
+`/v1/messages` drop `tools` + `tool_choice` for that lane (including the bridged
+manifest) and strip stray tool calls from the reply. Normal coding requests keep
+their tools. Tests live under `describe("title-generation lane carries no
+tools ...")`.
 
 ## A/B body files kept for re-verification
 

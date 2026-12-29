@@ -1,5 +1,5 @@
 // The inference routes: /v1/messages and /v1/chat|/v1/responses.
-import { aliasGatedTools, gateBridgeTools, keepableFor, pinnedToolName, restoreToolNames } from "../bridge.mjs"
+import { aliasGatedTools, gateBridgeTools, isTitleGenerationSystem, isTitleGenerationText, keepableFor, pinnedToolName, restoreToolNames } from "../bridge.mjs"
 import { applyFingerprintTools } from "../catalogs.mjs"
 import { config, maskKey } from "../config.mjs"
 import { zenHeaders } from "../headers.mjs"
@@ -16,7 +16,7 @@ import { relayAnthropicStream, relayStream } from "../relay-chat.mjs"
 import { stripToolCalls, stripUnpinnedCalls } from "../sse.mjs"
 import { forceAutoToolChoice, relayChatAsResponsesStream, relayResponsesPassthrough, relayResponsesStream, responsesRequest, withStreamUsage } from "../relay-responses.mjs"
 import { upstreamFetch } from "../tls.mjs"
-import { anthropicError, anthropicToChatBody, chatToAnthropic } from "../wire/anthropic.mjs"
+import { anthropicError, anthropicSystemText, anthropicToChatBody, chatToAnthropic } from "../wire/anthropic.mjs"
 import { chatToResponses, filterResponsesOutput, responsesInputItemArray, responsesInputToChatBody, responsesToChat, sanitizeResponsesItems } from "../wire/responses.mjs"
 
 
@@ -68,8 +68,11 @@ async function handleMessages(req, res) {
   // Same bridge rule as the chat path: the manifest rides on every request.
   // `bridged` now only means "callerless" — a title-gen helper or a plain API
   // call — which still gets `tool_choice` pinned off so the answer is text.
+  // OpenCode's title-generation prompt is the exception: the gate refuses it
+  // with any tool declared, so that lane carries no tools and no pin.
+  const titleOnly = isTitleGenerationText(anthropicSystemText(body?.system))
   const bridge = gateBridgeTools()
-  const bridged = bridge.length > 0 && !(body?.tools ?? []).length
+  const bridged = titleOnly || (bridge.length > 0 && !(body?.tools ?? []).length)
   // A caller that pins a tool gets a reply that carries only that call: the
   // provider ignores the pin sometimes, and stray manifest calls (the
   // injected `read` included) are tools the caller cannot meaningfully run.
@@ -88,10 +91,14 @@ async function handleMessages(req, res) {
     // The gate's read stub, when the caller needs one, rides inside the
     // translated body (see anthropicToChatBody) — this must not inject again.
     const chatShaped = anthropicToChatBody(body, model)
+    if (titleOnly) {
+      delete chatShaped.tools
+      delete chatShaped.tool_choice
+    }
     const payload = format === "responses" ? responsesRequest(chatShaped, model, true) : withStreamUsage({ ...chatShaped, stream: true }, model)
     // Callerless bridged request: the manifest and preamble are for the gate;
     // the answer to "summarize this" must be text, not a tool call.
-    if (bridged) {
+    if (bridged && !titleOnly) {
       // /responses takes only "auto"; the chat endpoint takes the pin.
       if (format === "responses") delete payload.tool_choice
       else payload.tool_choice = "none"
@@ -315,13 +322,16 @@ async function handleChat(req, res, responsesRoute = false) {
   // equivalent — see remapAgentTool — and `Read`/`read` do not collide by case.
   const bridge = gateBridgeTools()
   const callerTools = Array.isArray(chatBody.tools) ? chatBody.tools : []
+  // OpenCode's title-generation prompt is refused by the gate if any tool is
+  // declared with it; it answers in text, so drop all tools and the pin.
+  const titleOnly = isTitleGenerationSystem(chatBody.messages)
   // A copy: the fingerprint pass appends to the array it is given, and mutating
   // chatBody.tools would make a tool-less caller stop looking tool-less (the
   //  flag and its tool_choice:"none" pin are read from it later).
   // A copy for the same reason: applyFingerprintTools appends to the array it
   // is handed, so passing chatBody.tools directly would make every caller look
   // tool-carrying and silently un-pin the bridged tool_choice.
-  const { tools: fingerprintTools } = bridge.length
+  const { tools: fingerprintTools } = !titleOnly && bridge.length
     ? applyFingerprintTools([...callerTools], false)
     : { tools: callerTools }
   const allTools = bridge.length ? [...bridge, ...fingerprintTools] : callerTools
@@ -335,7 +345,9 @@ async function handleChat(req, res, responsesRoute = false) {
     takenNames.add(n)
     mergedTools.push(t)
   }
-  const requestBody = bridge.length ? { ...chatBody, tools: mergedTools } : chatBody
+  const requestBody = titleOnly
+    ? (({ tools: _tools, tool_choice: _toolChoice, ...rest }) => rest)(chatBody)
+    : bridge.length ? { ...chatBody, tools: mergedTools } : chatBody
   // Same as before: the pin is the caller's own request; only a callerless
   // bridged request changes `tool_choice` (see the loop below).
   const pinned = pinnedToolName(chatBody.tool_choice)
@@ -344,8 +356,9 @@ async function handleChat(req, res, responsesRoute = false) {
   // only a caller without its own tools has the reply stripped of manifest-tool
   // calls (the caller cannot run any of them — the answer must be text). A
   // tool-carrying caller keeps its calls, minus any manifest ones it has no
-  // equivalent for — the relay layers drop those.
-  const bridged = bridge.length > 0 && !callerTools.length
+  // equivalent for — the relay layers drop those. The title lane always strips
+  // calls: no tools were sent, so nothing the model emits is runnable.
+  const bridged = titleOnly || (bridge.length > 0 && !callerTools.length)
   const keepable = bridged ? null : keepableFor(callerTools, false)
   for (const model of candidates) {
     // A model whose tool_choice is demoted upstream will not honour the pin, so
@@ -379,7 +392,7 @@ async function handleChat(req, res, responsesRoute = false) {
     // provider is told not to call anything. A caller that manages its own
     // tool_choice keeps it; the pin filter in the relay layers holds stray
     // manifest calls out of the reply.
-    if (!callerTools.length && bridge.length) {
+    if (!titleOnly && !callerTools.length && bridge.length) {
       // The gateway takes only "auto" on /responses, so forwarding anything
       // the caller sent there is a hard error rather than a hint.
       if (format === "responses") delete payload.tool_choice
